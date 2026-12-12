@@ -370,6 +370,20 @@ $tests = [ordered]@{
         Click (Folder 'Sent Items') 'Sent Items'
         Click (Row 'Kit sizes') 'the sent mail with a file'
         Check 'the sent copy lists the file' ($null -ne (Button 'sizes.csv, 21 bytes')) ((Buttons) -join ' | ')
+
+        # Switching mail, filmed in the reading pane: the header and the mail's text change together, once a switch. When
+        # each mail loaded a page of its own, the text came about 150 ms after the header: two changes a switch.
+        Click (Folder 'All inboxes') 'All inboxes'
+        Click (Row $agenda) $agenda
+        $wr = New-Object Frames+R; [Frames]::GetWindowRect($hwnd, [ref]$wr) | Out-Null
+        $x = [int]((Named 'Messages').Current.BoundingRectangle.Right - $wr.L + 24); $y = [int](($wr.B - $wr.T) / 6)
+        $pane = [System.Drawing.Rectangle[]]@(New-Object System.Drawing.Rectangle $x, $y, ([int]($wr.Ri - $wr.L - $x - 40)), ([int]($wr.B - $wr.T - $y - 60)))
+        $film = [powershell]::Create().AddScript({ param($h, $a, $d) [Frames]::Changes($h, $a, 4500, $d) }).AddArgument($hwnd).AddArgument($pane).AddArgument($FramesTo)
+        $job = $film.BeginInvoke()
+        $switches = $booking, $agenda, $invoice, $agenda, $booking, $agenda
+        foreach ($s in $switches) { Click (Row $s) $s -Quick; Start-Sleep -Milliseconds 350 }
+        $changes = $film.EndInvoke($job)[0]; $film.Dispose()
+        Check 'switching mail redraws the reading pane once a switch' ($changes -ge 1 -and $changes -le $switches.Count * 1.5) "$changes changes for $($switches.Count) switches"
     }
     # Every change fails, as with no connection: what was shown must come back.
     '--demo --demo-offline' = {

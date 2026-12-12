@@ -60,13 +60,15 @@ public sealed partial class MainWindow : Window
 
     // Mail HTML is untrusted: scripts are off, and this policy blocks every remote load (tracking pictures included) until Show pictures.
     // Dark: the mail is inverted and pictures inverted back, so mail written for white paper reads on the card (#27272C).
-    // Blocked pictures stay inverted so their alt text reads.
+    // Blocked pictures stay inverted so their alt text reads. The mail goes in #m, where the next one is swapped in (Show).
     static string Page(string html, bool pics, bool light) =>
         $"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{(pics ? " https: http:" : "")}; style-src 'unsafe-inline'; font-src data:\">"
         + "<style>html{background:#fff;color-scheme:light}body{font-family:'Segoe UI',sans-serif;font-size:14px;margin:12px;color:#1b1b1b;overflow-wrap:anywhere}"
         + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}"
-            + $"#dark,#dark :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
-        + "</style>" + (light ? "" : "<div id=dark>") + (html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>");
+            + $"#m,#m :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
+        + "</style><div id=m>" + Fit(html) + "</div>";
+
+    static string Fit(string html) => html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>";
 
     static readonly Regex RemotePic = new("""<img[^>]+src\s*=\s*["']?https?:""", RegexOptions.IgnoreCase);
 
@@ -82,6 +84,9 @@ public sealed partial class MainWindow : Window
     string html = "", senderEmail = ""; // the open message, and its From address ("" when not known)
     readonly HashSet<long> openHidden = []; // accounts whose [hidden] group is open; all start closed
     bool refreshing, pics, auto;
+    (bool, bool)? pageLook; // pictures and white of the page in the reading pane
+    bool pageLoading = true; // until a page has loaded, mail cannot be swapped into it
+    ulong? pageNav; // the reading pane's page now loading, once WebView2 has given it a number
     int openIndex;
     ObservableCollection<MsgItem> shown = [];
     Msg? Picked => (MsgList.SelectedItem as MsgItem)?.M; // the message selected in the list
@@ -130,13 +135,30 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
         if (seen.Count == 0) seen = store.Inbox().Select(m => m.Id).ToHashSet(); // mail that comes in from now on counts as new until you look
         Refresh();
+        // Claude's way in (README: Claude). Each call runs on this window's thread, as a click would.
+        var downloads = demo ? Path.Combine(Path.GetTempPath(), "mailroom-demo-downloads") : Path.Combine(Windows.Storage.UserDataPaths.GetDefault().Downloads, "Mailroom");
+        _ = new Connector(store, downloads, new(m => OnUi(() => MailContent(m)), (m, a) => OnUi(() => FileData(m, a)),
+            (m, read, flag, to) => OnUi(() => Change(m, read, flag, to)), (kind, m, from, fill) => OnUi(() => Write(kind, m, from, fill)))).ServeAsync(demo, cts.Token);
         // Files opened last time: their apps have them by now. One still open stays until the next start.
         foreach (var d in Directory.Exists(Path.Combine(Paths.Data, "Opened")) ? Directory.GetDirectories(Path.Combine(Paths.Data, "Opened")) : [])
             try { Directory.Delete(d, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 
         await Body.EnsureCoreWebView2Async();
         Body.CoreWebView2.Settings.IsScriptEnabled = false;
-        Body.CoreWebView2.NavigationStarting += (_, e) => { if (!e.Uri.StartsWith("data:")) { e.Cancel = true; OpenOutside(e.Uri); } };
+        // Links open in the browser, only when clicked: a mail's own redirect (meta refresh) is stopped, not followed.
+        Body.CoreWebView2.NavigationStarting += (_, e) =>
+        {
+            if (e.Uri.StartsWith("data:")) pageNav = e.NavigationId;
+            else { e.Cancel = true; if (e.IsUserInitiated) OpenOutside(e.Uri); }
+        };
+        // Only the newest page counts (one cut short by the next reports too). If it failed, the next mail loads a page afresh.
+        Body.CoreWebView2.NavigationCompleted += (_, e) =>
+        {
+            if (e.NavigationId != pageNav) return;
+            pageNav = null;
+            pageLoading = false;
+            if (!e.IsSuccess) pageLook = null;
+        };
         Body.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; OpenOutside(e.Uri); };
         Show();
 
@@ -252,10 +274,32 @@ public sealed partial class MainWindow : Window
         ReadText.Text = m is { IsRead: true } ? "Mark unread" : "Mark read";
     }
 
-    // Shows the change at once, sends it, then shows what got stored. If it fails, the stored state comes back and the status bar says why.
-    async Task Change(Msg m, bool? read = null, bool? flag = null, string? to = null)
+    Task<T> OnUi<T>(Func<Task<T>> f)
     {
-        if (!pending.TryAdd(m.Id, x => to != null ? null : x with { IsRead = read ?? x.IsRead, IsFlagged = flag ?? x.IsFlagged })) return;
+        var done = new TaskCompletionSource<T>();
+        if (!DispatcherQueue.TryEnqueue(async () => { try { done.SetResult(await f()); } catch (Exception e) { done.SetException(e); } }))
+            done.SetException(new InvalidOperationException("Mailroom is closing."));
+        return done.Task;
+    }
+
+    // For Claude: a message's text and files, downloaded if they are not on this PC yet. Reading does not mark it read.
+    async Task<(string, List<Attachment>)> MailContent(Msg m)
+    {
+        var account = store.AccountOf(m.Id);
+        var fetch = GmailSync.Owns(account) ? gmail?.BodyAsync(m.Id) : ImapSync.Owns(account) ? imap?.BodyAsync(m.Id) : sync?.BodyAsync(m.Id);
+        var html = fetch != null ? await fetch : store.Body(m.Id) ?? "<p>" + WebUtility.HtmlEncode(m.Preview) + "</p>";
+        return (html, gmail != null && GmailSync.Owns(account) ? await gmail.FilesAsync(m.Id) : store.Files(m.Id) ?? []);
+    }
+
+    async Task<byte[]> FileData(Msg m, Attachment a) => a.Data ?? (ImapSync.Owns(store.AccountOf(m.Id)) ? await imap!.FileAsync(m.Id, a)
+        : await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).FileAsync(m.Id, a));
+
+    // Shows the change at once, sends it, then shows what got stored. If it fails, the stored state comes back and the status bar
+    // says why; so does the answer, null when it went through.
+    async Task<string?> Change(Msg m, bool? read = null, bool? flag = null, string? to = null)
+    {
+        if (!pending.TryAdd(m.Id, x => to != null ? null : x with { IsRead = read ?? x.IsRead, IsFlagged = flag ?? x.IsFlagged }))
+            return "A change to that message is still on its way to the server. Try again in a moment.";
         DispatcherQueue.TryEnqueue(ShowList); // not inline: this can run inside the list's own selection change
         try
         {
@@ -268,11 +312,13 @@ public sealed partial class MainWindow : Window
             else if (GmailSync.Owns(store.AccountOf(m.Id))) await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).ChangeAsync(m, read, flag, to);
             else if (ImapSync.Owns(store.AccountOf(m.Id))) await imap!.ChangeAsync(m, read, flag, to);
             else await (sync ?? throw new SignInNeededException("Microsoft sign-in is not set up on this PC.")).ChangeAsync(m, read, flag, to);
+            return null;
         }
         catch (Exception ex)
         {
             StatusText.Text = ex is SignInNeededException ? ex.Message : "That change did not go through: " + ex.Message;
             if (to != null) reopen = m.Id; // it comes back into the list: open it again, not the one that took its place
+            return StatusText.Text;
         }
         finally { pending.Remove(m.Id); Refresh(); }
     }
@@ -294,12 +340,14 @@ public sealed partial class MainWindow : Window
     void Forward_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Forward);
 
     // A compose window: empty for New mail (from the open folder's account), or answering or forwarding the open message from its account.
-    async Task Write(Compose.Kind kind)
+    // Claude names the message, can pick the account, and fills in the draft. Returns why not, or null once the window is open.
+    async Task<string?> Write(Compose.Kind kind, Msg? m = null, Account? from = null, Func<Draft, Draft>? fill = null)
     {
         var senders = store.Accounts().Where(a => demo || GmailSync.Owns(a) || ImapSync.Owns(a)).ToList();
-        var m = kind == Compose.Kind.New ? null : Picked;
-        if (kind != Compose.Kind.New && m == null) return;
-        var account = m != null ? store.AccountOf(m.Id) : senders.FirstOrDefault(a => store.Folders(a.Id).Any(f => f.Id == folderId)) ?? senders.FirstOrDefault();
+        if (kind != Compose.Kind.New) m ??= Picked;
+        if (kind != Compose.Kind.New && m == null) return "Pick a message first.";
+        if (from != null && !senders.Contains(from)) return $"Mailroom cannot send from {from.Email} yet.";
+        var account = m != null ? store.AccountOf(m.Id) : from ?? senders.FirstOrDefault(a => store.Folders(a.Id).Any(f => f.Id == folderId)) ?? senders.FirstOrDefault();
         Original? o = null;
         if (m != null)
         {
@@ -316,10 +364,12 @@ public sealed partial class MainWindow : Window
             catch (Exception ex) when (ex is HttpRequestException or SignInNeededException)
             {
                 StatusText.Text = ex is SignInNeededException ? ex.Message : "Could not load that message to answer it: " + ex.Message;
-                return;
+                return StatusText.Text;
             }
         }
-        new ComposeWindow(senders, Compose.Start(kind, account?.Id ?? 0, account?.Email ?? "", o), Send).Activate();
+        var d = Compose.Start(kind, account?.Id ?? 0, account?.Email ?? "", o);
+        new ComposeWindow(senders, fill?.Invoke(d) ?? d, Send).Activate();
+        return null;
     }
 
     // Sends one message, or throws with the reason; the compose window keeps the message until this returns.
@@ -458,7 +508,17 @@ public sealed partial class MainWindow : Window
         ShowPicsButton.Visibility = trusted ? Visibility.Collapsed : Visibility.Visible;
         TrustButton.Content = trusted ? "Stop trusting" : "Always show from this sender";
         TrustButton.Visibility = senderEmail != "" ? Visibility.Visible : Visibility.Collapsed;
-        Body.CoreWebView2.NavigateToString(Page(html, pics, LightToggle.IsChecked == true));
+        // The next mail is swapped into the page already showing, which is about 150 ms quicker than loading a new page.
+        // A new page only when pictures or white change (the picture rule is fixed when a page loads), or the last one is still loading.
+        var look = (pics, light: LightToggle.IsChecked == true);
+        if (pageLoading || look != pageLook)
+        {
+            pageLook = look;
+            pageLoading = true;
+            pageNav = null; // an older page finishing now must not count
+            Body.CoreWebView2.NavigateToString(Page(html, look.pics, look.light));
+        }
+        else _ = Body.CoreWebView2.ExecuteScriptAsync($"document.getElementById('m').innerHTML={JsonSerializer.Serialize(Fit(html))};scrollTo(0,0)");
     }
 
     // The open message's files, one button each: click opens, right-click (or the menu key) also offers Save as.
@@ -499,8 +559,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var data = a.Data ?? (ImapSync.Owns(store.AccountOf(m.Id)) ? await imap!.FileAsync(m.Id, a)
-                : await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).FileAsync(m.Id, a));
+            var data = await FileData(m, a);
             var name = Files.SafeName(a.Name);
             if (saveAs || Files.Runs(name))
             {
