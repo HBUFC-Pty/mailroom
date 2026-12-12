@@ -1,0 +1,60 @@
+# Builds Mailroom and runs its checks and its click test (test/ui-test.ps1) on GitHub's Windows machines, so the click
+# test never needs anyone's own PC. When a check fails, screenshots of the moments it failed are kept with the run.
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: dotnet build Mailroom -nologo
+      - name: Store checks
+        run: dotnet run --project check
+      # The machine starts at 1024 x 768, where the reading pane is too narrow for the pictures banner's buttons.
+      - name: Screen to 1920 x 1080
+        shell: powershell
+        run: |
+          Add-Type @"
+          using System.Runtime.InteropServices;
+          public static class Display {
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)] public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+              public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+              public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency, dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight; }
+            [DllImport("user32.dll")] static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll")] static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+            public static int Set(int w, int h) {
+              var dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(dm); EnumDisplaySettings(null, -1, ref dm);
+              dm.dmPelsWidth = w; dm.dmPelsHeight = h; dm.dmFields = 0x80000 | 0x100000; return ChangeDisplaySettings(ref dm, 0);
+            }
+          }
+          "@
+          "ChangeDisplaySettings: $([Display]::Set(1920, 1080)) (0 = done)"
+          Add-Type -AssemblyName System.Windows.Forms
+          "Screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+          "Interactive: $([Environment]::UserInteractive), session $((Get-Process -Id $PID).SessionId)"
+          "WebView2: $((Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv)"
+      - name: Click test
+        shell: powershell
+        run: .\test\ui-test.ps1 -NoBuild -ShotsTo "$env:RUNNER_TEMP\shots"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: click-test-shots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

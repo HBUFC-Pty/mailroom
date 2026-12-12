@@ -13,12 +13,13 @@ signing in to that server through Add account, Other mail, and opening its mail.
     .\test\ui-test.ps1                       builds the Debug app first
     .\test\ui-test.ps1 -NoBuild              tests the last build
     .\test\ui-test.ps1 -FramesTo <folder>    also saves the filmed frames, to look at a jump
+    .\test\ui-test.ps1 -ShotsTo <folder>     saves a picture of the screen at each failure (GitHub keeps them with the run)
 
 It takes over the mouse and keyboard for about two minutes. It only ever clicks inside its own Mailroom demo windows, and it
 stops without clicking if another window is in front. It never opens your real mailbox: it starts its own copy with --demo
 on a fresh sample mailbox, and closes it at the end. Exit code 0 means every check passed.
 #>
-param([switch]$NoBuild, [string]$FramesTo)
+param([switch]$NoBuild, [string]$FramesTo, [string]$ShotsTo)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $exe = Join-Path $root 'Mailroom\bin\x64\Debug\net10.0-windows10.0.19041.0\win-x64\Mailroom.exe'
@@ -146,6 +147,7 @@ function Front {
 function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick) {
     if ($null -eq $el) { throw "Not on screen: $what" }
     $r = $el.Current.BoundingRectangle
+    if ($r.IsEmpty) { throw "Not visible, so not clicked: $what" }
     $p = New-Object Input+POINT
     $p.X = [int]($r.X + [Math]::Min($r.Width / 2, 120)); $p.Y = [int]($r.Y + $r.Height / 2)
     Front
@@ -229,8 +231,17 @@ function Steady($subject) {
 }
 
 $failed = 0
+# -ShotsTo: the whole screen as it was when a check failed, named by the failure's number and the check.
+function Shot($what) {
+    if (-not $ShotsTo) { return }
+    New-Item -ItemType Directory -Force $ShotsTo | Out-Null
+    $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $s.Width, $s.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($s.Location, [System.Drawing.Point]::Empty, $s.Size); $g.Dispose()
+    $bmp.Save((Join-Path $ShotsTo ('{0:00} {1}.png' -f $script:failed, ($what -replace '[^\w ,-]', ''))), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
 function Check($what, [bool]$ok, $seen = '') {
-    if (-not $ok) { $script:failed++ }
+    if (-not $ok) { $script:failed++; Shot $what }
     Write-Host ('{0}  {1}{2}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $what, $(if ($ok) { '' } else { "   (saw: $seen)" }))
 }
 
@@ -503,7 +514,7 @@ foreach ($mode in $tests.Keys) {
         & $tests[$mode]
         Check 'app still running' (-not $proc.HasExited) ''
     }
-    catch { $failed++; Write-Host "STOPPED  $($_.Exception.Message)" }
+    catch { $failed++; Write-Host "STOPPED  $($_.Exception.Message)"; Shot "stopped $mode" }
     finally {
         if (-not $proc.HasExited) { $proc.CloseMainWindow() | Out-Null; $proc.WaitForExit(8000) | Out-Null }
         Check 'closes cleanly' ($proc.HasExited -and $proc.ExitCode -eq 0) $(if ($proc.HasExited) { 'exit code 0x{0:X}' -f $proc.ExitCode } else { 'still running' })
