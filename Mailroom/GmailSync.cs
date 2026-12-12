@@ -1,0 +1,417 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Mail;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Identity.Client.Extensions.Msal;
+
+namespace Mailroom;
+
+public sealed class SignInNeededException(string m) : Exception(m);
+
+// Gmail: labels become folders, the Gmail history list carries changes after a first fill.
+public sealed class GmailSync
+{
+    // Desktop OAuth client of the Mailroom Google Cloud project, kept outside the repo (see README).
+    static readonly string ClientFile = Path.Combine(Paths.Data, "google-client.json");
+    // Read, label, star, trash and send. It cannot delete mail for good.
+    const string Scope = "https://www.googleapis.com/auth/gmail.modify";
+    const int FirstFill = 300; // newest messages per label on the first sync
+    // System labels shown as folders, with Outlook names so they sort like Outlook; user labels keep their own names.
+    static readonly Dictionary<string, string> SystemNames = new()
+    {
+        ["INBOX"] = "Inbox", ["DRAFT"] = "Drafts", ["SENT"] = "Sent Items", ["TRASH"] = "Deleted Items", ["SPAM"] = "Spam", ["STARRED"] = "Starred",
+    };
+
+    readonly Store store;
+    readonly string clientId, clientSecret;
+    readonly Storage tokens = Storage.Create(new StorageCreationPropertiesBuilder("google.tokens", Paths.Data).Build()); // DPAPI, this Windows user
+    readonly Dictionary<string, (string Token, DateTime Until)> access = [];
+    readonly HttpClient http = new() { BaseAddress = new("https://gmail.googleapis.com/gmail/v1/users/me/") };
+    TaskCompletionSource kick = new();
+
+    public event Action? Changed;
+    public event Action<string>? Status;
+
+    GmailSync(Store store, string id, string secret) { this.store = store; clientId = id; clientSecret = secret; }
+
+    // Null until google-client.json is in the data folder.
+    public static GmailSync? TryCreate(Store store)
+    {
+        if (!File.Exists(ClientFile)) return null;
+        using var d = JsonDocument.Parse(File.ReadAllText(ClientFile));
+        var c = d.RootElement.GetProperty("installed");
+        return new GmailSync(store, c.GetProperty("client_id").GetString()!, c.GetProperty("client_secret").GetString()!);
+    }
+
+    public static bool Owns(Account a) => a.HomeId.StartsWith("google:");
+
+    // Sign-in in the default browser; Google hands the code back to a one-shot listener on a loopback port (PKCE).
+    public async Task AddAccountAsync(CancellationToken ct)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var redirect = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
+            var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+            var state = Base64Url(RandomNumberGenerator.GetBytes(16));
+            var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+            Process.Start(new ProcessStartInfo("https://accounts.google.com/o/oauth2/v2/auth?" + Form(new()
+            {
+                ["client_id"] = clientId, ["redirect_uri"] = redirect, ["response_type"] = "code", ["scope"] = Scope,
+                ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", ["access_type"] = "offline", ["prompt"] = "consent", ["state"] = state,
+            })) { UseShellExecute = true });
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+            var stream = client.GetStream();
+            var line = new StreamReader(stream).ReadLine() ?? ""; // GET /?state=..&code=.. HTTP/1.1
+            var q = System.Web.HttpUtility.ParseQueryString(new Uri(new Uri(redirect), line.Split(' ')[1]).Query);
+            var ok = q["state"] == state && q["code"] != null;
+            var page = ok ? "Signed in. You can close this tab and go back to Mailroom." : "Sign-in did not finish. Go back to Mailroom and try again.";
+            var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{page}");
+            await stream.WriteAsync(bytes, ct);
+            if (!ok) throw new SignInNeededException("Google sign-in was cancelled or failed: " + (q["error"] ?? "no code"));
+
+            using var t = await TokenRequest(new()
+            {
+                ["code"] = q["code"]!, ["code_verifier"] = verifier, ["redirect_uri"] = redirect, ["grant_type"] = "authorization_code",
+            });
+            var refresh = t.RootElement.GetProperty("refresh_token").GetString()!;
+            var at = t.RootElement.GetProperty("access_token").GetString()!;
+            using var profile = await CallAsync(at, "profile", ct);
+            var email = profile.RootElement.GetProperty("emailAddress").GetString()!;
+            SaveRefresh(email, refresh);
+            access[email] = (at, DateTime.UtcNow.AddSeconds(t.RootElement.GetProperty("expires_in").GetInt32() - 60));
+            store.AddAccount(email, "google:" + email);
+            kick.TrySetResult();
+        }
+        finally { listener.Stop(); }
+    }
+
+    // ponytail: polls the history list every 5 s (a few quota units); Gmail push needs a Pub/Sub topic, add it if 5 s is not soon enough
+    public async Task RunAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            foreach (var a in store.Accounts().Where(Owns))
+            {
+                try
+                {
+                    await SyncAsync(a, ct);
+                    Status?.Invoke($"{a.Email}: up to date at {DateTime.Now:HH:mm:ss}");
+                }
+                catch (SignInNeededException e) { Log($"{a.Email}: {e.Message}"); Status?.Invoke($"{a.Email}: sign in again (Add account)"); }
+                catch (HttpRequestException e) { Log($"{a.Email}: {e.Message}"); Status?.Invoke($"{a.Email}: offline or busy ({(int?)e.StatusCode}), showing stored mail"); }
+                catch (Exception e) when (e is not OperationCanceledException) { Log($"{a.Email}: {e}"); Status?.Invoke($"{a.Email}: sync error, see sync.log"); }
+            }
+            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(5), ct), kick.Task);
+            kick = new();
+        }
+    }
+
+    async Task SyncAsync(Account a, CancellationToken ct)
+    {
+        var token = await TokenAsync(a.Email);
+        string F(string label) => $"g{a.Id}:{label}";
+
+        using (var l = await CallAsync(token, "labels", ct))
+            store.SaveFolders(a.Id, l.RootElement.GetProperty("labels").EnumerateArray()
+                .Select(x => (Id: x.GetProperty("id").GetString()!, Type: x.GetProperty("type").GetString(), Name: x.GetProperty("name").GetString()!))
+                .Where(x => x.Type == "user" || SystemNames.ContainsKey(x.Id))
+                .Select(x => (F(x.Id), SystemNames.GetValueOrDefault(x.Id, x.Name))).ToList());
+
+        var cursor = store.Cursor(a.Id);
+        var ids = new HashSet<string>();
+        string? next = null;
+        if (cursor == null || cursor.StartsWith("fill:"))
+        {
+            // First fill: remember where history stands now ("fill:<id>"), then load the newest messages of each label.
+            // Each label is marked "filled" when done, so a failed pass picks up where it stopped.
+            if (cursor == null)
+            {
+                using var p = await CallAsync(token, "profile", ct);
+                store.SetCursor(a.Id, cursor = "fill:" + p.RootElement.GetProperty("historyId").GetString());
+            }
+            next = cursor[5..];
+            foreach (var (folderId, _) in store.FolderDeltas(a.Id).Where(f => f.Delta != "filled"))
+            {
+                var label = folderId[(folderId.IndexOf(':') + 1)..];
+                var batch = new List<string>();
+                for (string? page = null; batch.Count < FirstFill;)
+                {
+                    using var r = await CallAsync(token, $"messages?labelIds={Uri.EscapeDataString(label)}&maxResults=100" + (page == null ? "" : "&pageToken=" + page), ct);
+                    if (r.RootElement.TryGetProperty("messages", out var ms)) batch.AddRange(ms.EnumerateArray().Select(m => m.GetProperty("id").GetString()!));
+                    page = r.RootElement.TryGetProperty("nextPageToken", out var pt) ? pt.GetString() : null;
+                    if (page == null) break;
+                }
+                batch.RemoveAll(id => !ids.Add(id));
+                await FetchAndSave(a, token, batch, F, ct); // each label shows as it lands
+                store.SetDelta(folderId, "filled");
+            }
+            // ponytail: older mail than the newest FirstFill per label is not loaded; page further back when someone scrolls for it
+        }
+        else
+        {
+            try
+            {
+                for (string? page = null; ;)
+                {
+                    using var h = await CallAsync(token, $"history?startHistoryId={cursor}&maxResults=500" + (page == null ? "" : "&pageToken=" + page), ct);
+                    next = h.RootElement.GetProperty("historyId").GetString();
+                    if (h.RootElement.TryGetProperty("history", out var hs))
+                        foreach (var rec in hs.EnumerateArray())
+                            if (rec.TryGetProperty("messages", out var ms)) foreach (var m in ms.EnumerateArray()) ids.Add(m.GetProperty("id").GetString()!);
+                    page = h.RootElement.TryGetProperty("nextPageToken", out var pt) ? pt.GetString() : null;
+                    if (page == null) break;
+                }
+            }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound)
+            {
+                // History too old: fill again next pass.
+                foreach (var (folderId, _) in store.FolderDeltas(a.Id)) store.ResetDelta(folderId);
+                store.SetCursor(a.Id, null);
+                return;
+            }
+            await FetchAndSave(a, token, ids.ToList(), F, ct);
+        }
+        store.SetCursor(a.Id, next);
+    }
+
+    // Reads each message's labels and headers, 4 at a time to stay near Gmail's per-user quota (CallAsync backs off past it), and replaces its rows.
+    async Task FetchAndSave(Account a, string token, List<string> ids, Func<string, string> folder, CancellationToken ct)
+    {
+        if (ids.Count == 0) return;
+        var got = new (string, IEnumerable<string>, Msg?)[ids.Count];
+        await Parallel.ForAsync(0, ids.Count, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, ct) =>
+        {
+            try
+            {
+                using var d = await CallAsync(token, $"messages/{ids[i]}?format=metadata&metadataHeaders=From&metadataHeaders=Subject", ct);
+                var m = d.RootElement;
+                var labels = m.TryGetProperty("labelIds", out var ls) ? ls.EnumerateArray().Select(x => x.GetString()!).ToList() : [];
+                string? H(string n) => Header(m, n);
+                var from = H("From") ?? "";
+                var sender = MailAddress.TryCreate(from, out var ad) ? (ad.DisplayName is { Length: > 0 } n ? n : ad.Address) : from;
+                got[i] = (ids[i], labels.Select(folder).ToList(), new Msg(ids[i], sender, H("Subject") ?? "(no subject)",
+                    WebUtility.HtmlDecode(m.TryGetProperty("snippet", out var s) ? s.GetString() ?? "" : ""),
+                    DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(m.GetProperty("internalDate").GetString()!)), !labels.Contains("UNREAD"),
+                    IsFlagged: labels.Contains("STARRED"), SenderEmail: ad?.Address ?? ""));
+            }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { got[i] = (ids[i], [], null); } // deleted for good
+        });
+        if (store.SaveCopies(a.Id, got) > 0) Changed?.Invoke();
+    }
+
+    public async Task<string> BodyAsync(string msgId)
+    {
+        var html = store.Body(msgId);
+        if (html != null) return html;
+        using var d = await CallAsync(await TokenAsync(store.AccountOf(msgId).Email), $"messages/{msgId[(msgId.LastIndexOf('/') + 1)..]}?format=full", default);
+        return SaveBody(msgId, d.RootElement);
+    }
+
+    // A whole message from Gmail: its body, and the list of its files, both kept on this PC.
+    string SaveBody(string msgId, JsonElement m)
+    {
+        var html = Part(m.GetProperty("payload"), "text/html")
+            ?? (Part(m.GetProperty("payload"), "text/plain") is { } text ? "<pre style=\"white-space:pre-wrap\">" + WebUtility.HtmlEncode(text) + "</pre>" : "");
+        store.SaveBody(msgId, html);
+        store.SaveFiles(msgId, Files.FromGmail(m.GetProperty("payload"), html));
+        return html;
+    }
+
+    // The files on mail whose body was stored before Mailroom kept file lists: one more full read, once.
+    public async Task<List<Attachment>> FilesAsync(string msgId)
+    {
+        if (store.Files(msgId) is { } known) return known;
+        using var d = await CallAsync(await TokenAsync(store.AccountOf(msgId).Email), $"messages/{Key(msgId)}?format=full", default);
+        var list = Files.FromGmail(d.RootElement.GetProperty("payload"), store.Body(msgId) ?? SaveBody(msgId, d.RootElement));
+        store.SaveFiles(msgId, list);
+        return list;
+    }
+
+    // A file's contents. Small parts come inside the message; bigger ones by their attachment id, which Gmail hands out afresh
+    // with each read, so the message is read first.
+    public async Task<byte[]> FileAsync(string msgId, Attachment a)
+    {
+        var token = await TokenAsync(store.AccountOf(msgId).Email);
+        using var d = await CallAsync(token, $"messages/{Key(msgId)}?format=full", default);
+        return await FileAsync(token, Key(msgId), d.RootElement, a.Id);
+    }
+
+    async Task<byte[]> FileAsync(string token, string key, JsonElement message, string partId)
+    {
+        var body = (Files.GmailPart(message.GetProperty("payload"), partId) ?? throw new HttpRequestException("That file is no longer on the message.")).GetProperty("body");
+        if (body.TryGetProperty("data", out var data)) return Convert.FromBase64String(Unpad(data.GetString()!));
+        using var att = await CallAsync(token, $"messages/{key}/attachments/{body.GetProperty("attachmentId").GetString()}", default);
+        return Convert.FromBase64String(Unpad(att.RootElement.GetProperty("data").GetString()!));
+    }
+
+    static string Key(string msgId) => msgId[(msgId.LastIndexOf('/') + 1)..];
+
+    // The From address of mail stored before Mailroom kept addresses: one small call, saved so it is asked once.
+    public async Task<string> SenderEmailAsync(Msg m)
+    {
+        using var d = await CallAsync(await TokenAsync(store.AccountOf(m.Id).Email), $"messages/{m.Id[(m.Id.LastIndexOf('/') + 1)..]}?format=metadata&metadataHeaders=From", default);
+        var address = MailAddress.TryCreate(Header(d.RootElement, "From"), out var a) ? a.Address : "";
+        if (address != "") store.SetSenderEmail(m.Id, address);
+        return address;
+    }
+
+    // The message being answered or forwarded: its headers, Gmail thread and body, and for a forward its files with their contents.
+    public async Task<Original> OriginalAsync(Msg m, bool withFiles)
+    {
+        var token = await TokenAsync(store.AccountOf(m.Id).Email);
+        using var d = await CallAsync(token, $"messages/{Key(m.Id)}?format=full", default);
+        var r = d.RootElement;
+        string H(string n) => Header(r, n) ?? "";
+        var html = store.Body(m.Id) ?? SaveBody(m.Id, r);
+        List<Attachment> files = [];
+        if (withFiles)
+            foreach (var a in Files.FromGmail(r.GetProperty("payload"), html)) files.Add(a with { Data = await FileAsync(token, Key(m.Id), r, a.Id) });
+        return new(H("From"), H("Reply-To"), H("To"), H("Cc"), H("Subject"), m.Received, html, H("Message-ID"), H("References"), r.GetProperty("threadId").GetString(), files);
+    }
+
+    // Sends through Gmail, which files it in Sent and, with the thread id, in the conversation it answers.
+    // From carries the display name Gmail has for the address.
+    public async Task SendAsync(Draft d)
+    {
+        var a = store.Accounts().Single(x => x.Id == d.AccountId);
+        var token = await TokenAsync(a.Email);
+        var name = "";
+        try
+        {
+            using var s = await CallAsync(token, "settings/sendAs", default);
+            name = s.RootElement.GetProperty("sendAs").EnumerateArray()
+                .Where(x => x.GetProperty("sendAsEmail").GetString()!.Equals(a.Email, StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.TryGetProperty("displayName", out var n) ? n.GetString() : null).FirstOrDefault() ?? "";
+        }
+        catch (HttpRequestException) { } // no name: recipients see the bare address
+        // The upload address takes the message as it is, up to 35 MB, so 25 MB of files fit once encoded; the thread id goes beside it.
+        var mime = Encoding.UTF8.GetBytes(Compose.Mime(d, new MailAddress(a.Email, name)));
+        HttpContent Upload()
+        {
+            var message = new ByteArrayContent(mime);
+            message.Headers.ContentType = new("message/rfc822");
+            return new MultipartContent("related") { JsonContent.Create(d.ThreadId == null ? (object)new { } : new { threadId = d.ThreadId }), message };
+        }
+        try
+        {
+            using var _ = await CallAsync(token, "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart", default, HttpMethod.Post, (Func<HttpContent>)Upload);
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Forbidden && e.Message.Contains("insufficient", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SignInNeededException($"To send from {a.Email}, choose Add account, then Gmail, and sign in once more.");
+        }
+        kick.TrySetResult(); // sync now, so it shows in Sent Items
+    }
+
+    static string? Header(JsonElement m, string name) => m.TryGetProperty("payload", out var p) && p.TryGetProperty("headers", out var hs)
+        ? hs.EnumerateArray().Where(x => x.GetProperty("name").GetString()!.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.GetProperty("value").GetString()).FirstOrDefault() : null;
+
+    // One change to one message: read state, Flag (Gmail's star), or a move: "deleteditems" (Trash), "archive" (out of the inbox)
+    // or a label folder, which leaves the label it is shown under. Stores the labels Gmail answers with.
+    public async Task ChangeAsync(Msg m, bool? read, bool? flag, string? to)
+    {
+        var a = store.AccountOf(m.Id);
+        var key = m.Id[(m.Id.LastIndexOf('/') + 1)..];
+        var from = m.FolderId[(m.FolderId.IndexOf(':') + 1)..];
+        List<string> add = [], remove = [];
+        if (read != null) (read.Value ? remove : add).Add("UNREAD");
+        if (flag != null) (flag.Value ? add : remove).Add("STARRED");
+        if (to == "archive") remove.Add("INBOX");
+        else if (to is not (null or "deleteditems"))
+        {
+            add.Add(to[(to.IndexOf(':') + 1)..]);
+            if (from is "INBOX" or "SPAM" or "TRASH" || from.StartsWith("Label_")) remove.Add(from); // Sent, Drafts and Starred stay
+        }
+        try
+        {
+            var token = await TokenAsync(a.Email);
+            using var d = to == "deleteditems"
+                ? await CallAsync(token, $"messages/{key}/trash", default, HttpMethod.Post)
+                : await CallAsync(token, $"messages/{key}/modify", default, HttpMethod.Post, new { addLabelIds = add, removeLabelIds = remove });
+            var labels = d.RootElement.GetProperty("labelIds").EnumerateArray().Select(x => x.GetString()!).ToList();
+            store.SaveCopies(a.Id, [(key, labels.Select(l => $"g{a.Id}:{l}"), m with { IsRead = !labels.Contains("UNREAD"), IsFlagged = labels.Contains("STARRED") })]);
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Forbidden && e.Message.Contains("insufficient", StringComparison.OrdinalIgnoreCase))
+        {
+            // Signed in before Mailroom could change mail: the stored sign-in is read-only.
+            throw new SignInNeededException($"To change mail in {a.Email}, choose Add account, then Gmail, and sign in once more.");
+        }
+    }
+
+    // First part of this type, depth first. ponytail: assumes UTF-8 parts, which covers almost all mail; read the charset when one shows up garbled
+    static string? Part(JsonElement p, string type)
+    {
+        if (p.GetProperty("mimeType").GetString() == type && p.TryGetProperty("body", out var b) && b.TryGetProperty("data", out var data))
+            return Encoding.UTF8.GetString(Convert.FromBase64String(Unpad(data.GetString()!)));
+        return p.TryGetProperty("parts", out var parts) ? parts.EnumerateArray().Select(x => Part(x, type)).FirstOrDefault(x => x != null) : null;
+    }
+
+    async Task<string> TokenAsync(string email)
+    {
+        if (access.TryGetValue(email, out var t) && t.Until > DateTime.UtcNow) return t.Token;
+        if (!Refreshes().TryGetValue(email, out var refresh)) throw new SignInNeededException("No Google sign-in stored for " + email);
+        using var d = await TokenRequest(new() { ["refresh_token"] = refresh, ["grant_type"] = "refresh_token" });
+        var at = d.RootElement.GetProperty("access_token").GetString()!;
+        access[email] = (at, DateTime.UtcNow.AddSeconds(d.RootElement.GetProperty("expires_in").GetInt32() - 60));
+        return at;
+    }
+
+    async Task<JsonDocument> TokenRequest(Dictionary<string, string> f)
+    {
+        f["client_id"] = clientId;
+        f["client_secret"] = clientSecret; // Google requires it for desktop clients; it is not treated as secret for installed apps
+        using var res = await http.PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(f));
+        if (res.StatusCode == HttpStatusCode.BadRequest) throw new SignInNeededException(await res.Content.ReadAsStringAsync()); // invalid_grant: revoked or expired
+        res.EnsureSuccessStatusCode();
+        return await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync());
+    }
+
+    Dictionary<string, string> Refreshes()
+    {
+        var b = tokens.ReadData();
+        return b.Length == 0 ? [] : JsonSerializer.Deserialize<Dictionary<string, string>>(b)!;
+    }
+
+    void SaveRefresh(string email, string refresh)
+    {
+        var all = Refreshes();
+        all[email] = refresh;
+        tokens.WriteData(JsonSerializer.SerializeToUtf8Bytes(all));
+    }
+
+    // json: an object sent as JSON, or a Func<HttpContent> that makes the body afresh for each try.
+    async Task<JsonDocument> CallAsync(string token, string url, CancellationToken ct, HttpMethod? method = null, object? json = null)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            using var req = new HttpRequestMessage(method ?? HttpMethod.Get, url) { Content = json switch { null => null, Func<HttpContent> make => make(), _ => JsonContent.Create(json) } };
+            req.Headers.Authorization = new("Bearer", token);
+            using var res = await http.SendAsync(req, ct);
+            if (res.IsSuccessStatusCode) return await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            var body = await res.Content.ReadAsStringAsync(ct);
+            // Over the per-user quota (counted per minute): Gmail answers 429, or 403 "Quota exceeded" / rateLimitExceeded.
+            // Wait 2, 4, 8, 16, 32 s (about a minute in all) and try again.
+            var limited = res.StatusCode == HttpStatusCode.TooManyRequests || body.Contains("ratelimitexceeded", StringComparison.OrdinalIgnoreCase)
+                || body.Contains("quota exceeded", StringComparison.OrdinalIgnoreCase);
+            if (!limited || attempt == 5)
+                throw new HttpRequestException($"{(int)res.StatusCode} {url.Split('?')[0]}: {body[..Math.Min(body.Length, 300)]}", null, res.StatusCode);
+            await Task.Delay(TimeSpan.FromSeconds(2 << attempt), ct);
+        }
+    }
+
+    internal static void Log(string line) => File.AppendAllText(Path.Combine(Paths.Data, "sync.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
+
+    static string Form(Dictionary<string, string> f) => string.Join('&', f.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value)));
+    static string Base64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    static string Unpad(string s) { s = s.Replace('-', '+').Replace('_', '/'); return s.PadRight(s.Length + (4 - s.Length % 4) % 4, '='); }
+}

@@ -1,0 +1,189 @@
+using System.Text.Json;
+using Mailroom;
+
+var path = Path.Combine(Path.GetTempPath(), $"mailroom-check-{Guid.NewGuid():N}.db");
+var s = new Store(path);
+s.SeedDemo();
+
+void Ok(bool cond, string what) { if (!cond) throw new Exception("FAIL: " + what); Console.WriteLine("ok   " + what); }
+void Page(string folder, string json) { using var d = JsonDocument.Parse(json); s.ApplyDelta(folder, d.RootElement); }
+
+Ok(s.Folders(1).Select(f => f.Name).SequenceEqual(["Inbox", "Drafts", "Sent Items", "Archive", "Deleted Items"]), "folders in Outlook order");
+Ok(s.Folders(1)[0].Unread == 2, "inbox unread count from local rows");
+Ok(s.Messages("inbox").Count == 6 && s.Messages("inbox")[0].Id == "demo1", "newest first");
+
+// Read on another device: delta sends only id + isRead, other fields must survive.
+Page("inbox", """{"value":[{"id":"demo1","isRead":true}]}""");
+Ok(s.Folders(1)[0].Unread == 1 && s.Messages("inbox")[0].Subject == "Agenda for Monday", "partial change keeps fields");
+
+// Moved to Archive: added there first, then reported removed from Inbox. Must not be lost.
+Page("archive", """{"value":[{"id":"demo3","subject":"Quote for 40 training tops","isRead":true}]}""");
+Page("inbox", """{"value":[{"id":"demo3","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"next"}""");
+Ok(s.Messages("archive").Single().Id == "demo3" && s.Messages("inbox").Count == 5, "move survives removal order");
+Ok(s.FolderDeltas(1).Single(f => f.Id == "inbox").Delta == "next", "delta link saved");
+
+Ok(s.Search("pitch").Single().Id == "demo4", "search by word");
+Ok(s.Search("confir").Single().Id == "demo2", "search by prefix");
+Ok(s.Search("\" AND NOT ( NEAR*").Count == 0, "search input is not FTS syntax");
+Page("inbox", """{"value":[{"id":"demo4","subject":"Pitch 2 open again"}]}""");
+Ok(s.Search("again").Single().Id == "demo4", "search follows edits");
+
+// Actions: Graph answers a change or a move with the whole message; the demo sends just the changed fields.
+s.ApplyOne("inbox", """{"id":"demo2","isRead":true,"flag":{"flagStatus":"flagged"}}""");
+var d2 = s.Messages("inbox").Single(m => m.Id == "demo2");
+Ok(d2.IsRead && d2.IsFlagged && d2.FolderId == "inbox" && d2.Subject == "Your booking is confirmed", "read and flag from a change answer");
+s.ApplyOne("deleteditems", """{"id":"demo2","flag":null}""");
+Ok(s.Messages("deleteditems").Single().IsFlagged && s.Messages("inbox").All(m => m.Id != "demo2"), "delete moves it, flag kept");
+
+s.SaveFolders(1, [("inbox", "Inbox")]);
+Ok(s.Folders(1).Count == 1 && s.Messages("archive").Count == 0, "deleted folder drops its mail");
+Ok(s.AccountOf("demo1").Email == "demo@example.com", "message to account");
+
+// Gmail: one message, several labels, one row per label folder.
+s.AddAccount("g@example.com", "google:g@example.com");
+s.SaveFolders(2, [("g2:INBOX", "Inbox"), ("g2:Label_1", "Club")]);
+Msg G(string subject, bool read) => new("x", "Coach", subject, "See you at 9", DateTimeOffset.UtcNow, read);
+s.SaveCopies(2, [("m1", ["g2:INBOX", "g2:Label_1", "g2:UNREAD"], G("Training moved", false))]);
+Ok(s.Messages("g2:INBOX").Single().Id == "g2:INBOX/m1" && s.Messages("g2:Label_1").Count == 1, "gmail message shows under each label");
+Ok(s.Inbox().Count == 5 && s.Inbox().Select(m => m.AccountId).Distinct().Count() == 2 && s.Messages("g2:Label_1")[0].AccountId == 2, "all inboxes: both accounts, tagged");
+s.SaveBody("g2:INBOX/m1", "<p>body</p>");
+s.SaveCopies(2, [("m1", ["g2:Label_1"], G("Training moved", true))]);
+Ok(s.Messages("g2:INBOX").Count == 0 && s.Messages("g2:Label_1").Single().IsRead, "archived: leaves inbox, read state follows");
+Ok(s.Body("g2:Label_1/m1") == "<p>body</p>", "cached body carries over a label change");
+s.SaveCopies(2, [("m1", [], null)]);
+Ok(s.Messages("g2:Label_1").Count == 0 && s.Folders(1).Count == 1, "deleted gmail message goes, other account untouched");
+s.SaveCopies(2, [("m2", ["g2:INBOX", "g2:STARRED"], G("Kit order", true) with { IsFlagged = true })]);
+Ok(s.Messages("g2:INBOX").Single() is { IsFlagged: true, FolderId: "g2:INBOX" }, "gmail star shows as flagged");
+Ok(s.Cursor(2) == null, "new account has no cursor");
+s.SetCursor(2, "12345");
+Ok(s.Cursor(2) == "12345", "cursor saved");
+
+// Hidden folders are this PC's own: the flag stays when the label list comes in again.
+s.HideFolder("g2:Label_1", true);
+s.SaveFolders(2, [("g2:INBOX", "Inbox"), ("g2:Label_1", "Club renamed")]);
+Ok(s.Folders(2).Single(f => f.Id == "g2:Label_1") is { Hidden: true, Name: "Club renamed" } && !s.Folders(2).Single(f => f.Id == "g2:INBOX").Hidden, "hidden folder stays hidden through a folder sync");
+s.HideFolder("g2:Label_1", false);
+Ok(!s.Folders(2).Any(f => f.Hidden), "hidden folder shown again");
+
+// Sender addresses, for trusted senders: from Graph's from, from Gmail's From, and looked up later for older mail.
+Ok(s.Messages("inbox").Single(m => m.Id == "demo1").SenderEmail == "sender@example.com", "graph from address stored");
+s.SaveCopies(2, [("m3", ["g2:INBOX", "g2:Label_1"], G("Fixtures", false) with { SenderEmail = "coach@club.example" })]);
+s.SaveCopies(2, [("m3", ["g2:INBOX"], G("Fixtures", true))]);
+Ok(s.Messages("g2:INBOX").Single(m => m.Id == "g2:INBOX/m3").SenderEmail == "coach@club.example", "sender address carries over a label change");
+s.SaveCopies(2, [("m4", ["g2:INBOX", "g2:Label_1"], G("Old mail", true))]);
+s.SetSenderEmail("g2:Label_1/m4", "old@club.example");
+Ok(s.Messages("g2:INBOX").Single(m => m.Id == "g2:INBOX/m4").SenderEmail == "old@club.example", "address looked up later lands on every copy");
+s.Trust("Coach@Club.example", true);
+Ok(s.IsTrusted("coach@club.example") && !s.IsTrusted("other@club.example") && !s.IsTrusted(""), "trusted by address, any case");
+s.Trust("coach@club.example", false);
+Ok(!s.IsTrusted("coach@club.example"), "stop trusting");
+
+// The message list is updated row by row: the result must equal the new list, whatever came in, went or changed.
+Msg R(string id, bool read = true) => new(id, "", "", "", default, read);
+var rows = new System.Collections.ObjectModel.ObservableCollection<Msg>([R("a"), R("b"), R("c"), R("d")]);
+List<Msg> next = [R("new"), R("a", false), R("c"), R("e"), R("d")];
+Rows.Sync(rows, next, m => m.Id);
+Ok(rows.SequenceEqual(next), "list rows: new on top, one gone, one changed");
+next = [R("d"), R("new"), R("a")];
+Rows.Sync(rows, next, m => m.Id);
+Ok(rows.SequenceEqual(next), "list rows: reordered");
+
+// A database from before the flag column: Gmail mail that has a Starred copy comes up flagged, the rest does not.
+var old = Path.Combine(Path.GetTempPath(), $"mailroom-old-{Guid.NewGuid():N}.db");
+using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={old}"))
+{
+    c.Open();
+    var cmd = c.CreateCommand();
+    cmd.CommandText = """
+        CREATE TABLE folders(id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, name TEXT NOT NULL, delta TEXT);
+        CREATE TABLE messages(n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, folder_id TEXT NOT NULL,
+            sender TEXT, subject TEXT, preview TEXT, received TEXT, is_read INTEGER NOT NULL DEFAULT 0, body TEXT);
+        INSERT INTO folders VALUES('g1:INBOX', 1, 'Inbox', NULL), ('g1:STARRED', 1, 'Starred', NULL);
+        INSERT INTO messages(id, folder_id) VALUES('g1:INBOX/a', 'g1:INBOX'), ('g1:STARRED/a', 'g1:STARRED'), ('g1:INBOX/b', 'g1:INBOX');
+        """;
+    cmd.ExecuteNonQuery();
+}
+var o = new Store(old).Messages("g1:INBOX");
+Ok(o.Single(m => m.Id == "g1:INBOX/a").IsFlagged && !o.Single(m => m.Id == "g1:INBOX/b").IsFlagged, "older database: starred mail comes up flagged");
+
+// Writing mail: who a reply goes to, the subject, threading, and the message as sent.
+var orig = new Original("Coach Sam <sam@club.example>", "", "me@club.example, Ana <ana@club.example>", "\"Lee, Kim\" <kim@club.example>; Me Too <ME@club.example>",
+    "Training moved", DateTimeOffset.UtcNow, "<p>See you at 9</p>", "<id1@mail>", "<id0@mail>", "t1");
+var reply = Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig);
+Ok(reply is { To: "Coach Sam <sam@club.example>", Cc: "", Subject: "RE: Training moved", InReplyTo: "<id1@mail>", References: "<id0@mail> <id1@mail>", ThreadId: "t1" }, "reply: to the sender, RE:, threaded");
+Ok(reply.Html.Contains("<b>From:</b> Coach Sam &lt;sam@club.example&gt;") && reply.Html.EndsWith("<p>See you at 9</p>"), "reply: original quoted under a From block");
+var all = Compose.Start(Compose.Kind.ReplyAll, 1, "me@club.example", orig);
+Ok(all is { To: "Coach Sam <sam@club.example>; Ana <ana@club.example>", Cc: "\"Lee, Kim\" <kim@club.example>" }, "reply all: everyone but me, a comma in a name kept quoted");
+Ok(Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { Subject = "re: Training moved", ReplyTo = "desk@club.example" }) is { To: "desk@club.example", Subject: "re: Training moved" }, "reply: Reply-To wins, no second RE:");
+Ok(Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { From = "Me <me@club.example>" }).To == "me@club.example; Ana <ana@club.example>", "reply to my own mail goes to its recipients");
+Ok(Compose.Start(Compose.Kind.Forward, 1, "me@club.example", orig) is { To: "", Subject: "FW: Training moved", InReplyTo: null, ThreadId: null }, "forward: empty To, FW:, own thread");
+Ok(Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { From = "not an address" }).To == "not an address", "a From that does not parse is kept for you to fix");
+var threw = false;
+try { Compose.Parse("ok@club.example; nope"); } catch (FormatException) { threw = true; }
+Ok(threw && Compose.Parse(" a@x.example; B <b@x.example>, ").Count == 2, "address boxes: ; or , between, a bad one refused");
+
+var mime = Compose.Mime(new Draft(1, "Ana <ana@club.example>", "", "boss@club.example", "Ünïcode subject, long enough to need folding into several encoded words",
+    "<p>Hi</p>", "Hi", "<id1@mail>", "<id0@mail> <id1@mail>"), new System.Net.Mail.MailAddress("me@club.example", "Me, Myself"));
+string Part(string type) => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(mime.Split($"Content-Type: {type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")[1].Split("\r\n--")[0]));
+Ok(mime.Contains("From: \"Me, Myself\" <me@club.example>\r\n") && mime.Contains("To: \"Ana\" <ana@club.example>\r\n") && mime.Contains("Bcc: boss@club.example\r\n"), "mime: addresses, Bcc kept for Gmail");
+Ok(mime.Contains("In-Reply-To: <id1@mail>\r\nReferences: <id0@mail> <id1@mail>\r\n"), "mime: threading headers");
+var subject = mime.Split("Subject: ")[1].Split("\r\nIn-Reply-To")[0];
+Ok(subject.Split("\r\n ").All(w => w.StartsWith("=?UTF-8?B?") && w.Length <= 75)
+    && string.Concat(subject.Split("\r\n ").Select(w => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(w[10..^2])))) == "Ünïcode subject, long enough to need folding into several encoded words", "mime: subject in short encoded words that read back whole");
+Ok(Part("text/plain") == "Hi" && Part("text/html") == "<p>Hi</p>" && mime.EndsWith("--\r\n"), "mime: text and HTML parts");
+Ok(!Compose.Mime(new Draft(1, "a@x.example", "", "", "Evil\r\nBcc: x@y.example", "", ""), new("me@club.example")).Contains("\r\nBcc:"), "mime: a line break in the subject cannot add a header");
+
+// Attachments: the text first inside multipart/mixed, then each file; a name in another language survives.
+byte[] pdf = [37, 80, 68, 70, 0, 255, 1, 2];
+var withFiles = Compose.Mime(new Draft(1, "a@x.example", "", "", "Files", "<p>Hi</p>", "Hi", Files: [new("1", "Plan.pdf", "application/pdf", pdf.Length, pdf), new("2", "Übersicht \"neu\".pdf", "application/pdf", 3, [1, 2, 3])]), new("me@club.example"));
+var mixed = withFiles.Split("multipart/mixed; boundary=\"")[1].Split('"')[0];
+var parts = withFiles.Split("\r\n--" + mixed);
+Ok(parts.Length == 5 && parts[1].Contains("Content-Type: multipart/alternative") && parts[1].Contains("text/html") && parts[4] == "--\r\n", "mime with files: text first, then each file, closed");
+Ok(parts[2].Contains("Content-Disposition: attachment; filename=\"Plan.pdf\"") && Convert.FromBase64String(parts[2].Split("\r\n\r\n")[1]).SequenceEqual(pdf), "mime with files: the file reads back byte for byte");
+Ok(parts[3].Contains("filename*=utf-8''%C3%9Cbersicht%20%22neu%22.pdf") && Uri.UnescapeDataString(parts[3].Split("filename*=utf-8''")[1].Split("\r\n")[0]) == "Übersicht \"neu\".pdf", "mime with files: a name in another language, encoded");
+Ok(Compose.Start(Compose.Kind.Forward, 1, "me@club.example", orig with { Files = [new("1", "Plan.pdf", "application/pdf", 8, pdf)] }).Files!.Single().Name == "Plan.pdf"
+    && Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { Files = [new("1", "Plan.pdf", "application/pdf", 8, pdf)] }).Files == null, "forward carries the files, a reply does not");
+
+// Which Gmail parts are files: named parts, not a picture the text shows in place.
+using (var g = JsonDocument.Parse("""
+    {"partId":"","mimeType":"multipart/mixed","parts":[
+      {"partId":"0","mimeType":"multipart/related","parts":[
+        {"partId":"0.0","mimeType":"text/html","filename":"","body":{"size":40,"data":"PGltZyBzcmM9ImNpZDpsb2dvQHgiPg"}},
+        {"partId":"0.1","mimeType":"image/png","filename":"logo.png","headers":[{"name":"Content-ID","value":"<logo@x>"}],"body":{"size":900,"attachmentId":"A"}}]},
+      {"partId":"1","mimeType":"application/pdf","filename":"Quote.pdf","body":{"size":52000,"attachmentId":"B"}},
+      {"partId":"2","mimeType":"image/png","filename":"photo.png","headers":[{"name":"Content-ID","value":"<photo@x>"}],"body":{"size":7,"data":"AQID"}}]}
+    """))
+{
+    var found = Files.FromGmail(g.RootElement, "<img src=\"cid:logo@x\">");
+    Ok(found.Select(f => f.Name).SequenceEqual(["Quote.pdf", "photo.png"]) && found[0] is { Id: "1", Size: 52000, Type: "application/pdf" }, "gmail files: named parts, pictures in the text left out");
+    Ok(Files.GmailPart(g.RootElement, "2")?.GetProperty("body").GetProperty("data").GetString() == "AQID", "gmail files: a part found again by its id");
+}
+Ok(Files.SafeName("..\\..\\x/y:z.pdf") == ".._.._x_y_z.pdf" && Files.SafeName("CON.txt") == "_CON.txt" && Files.SafeName("bill.pdf. . ") == "bill.pdf" && Files.SafeName(" ") == "attachment", "file names made safe to save");
+Ok(Files.Runs("invoice.pdf.exe") && Files.Runs("Run.JS") && Files.Runs("x.exe. ") && !Files.Runs("Quote.pdf") && !Files.Runs("notes"), "files that run programs are told apart");
+Ok(Files.Size(900) == "900 bytes" && Files.Size(52000) == "51 KB" && Files.Size(5_400_000) == $"{5.1:0.#} MB", "file sizes, in this PC's number format");
+var marked = Path.Combine(Path.GetTempPath(), $"mailroom-mark-{Guid.NewGuid():N}.pdf");
+File.WriteAllBytes(marked, pdf);
+Files.MarkFromInternet(marked);
+Ok(File.ReadAllText(marked + ":Zone.Identifier").Contains("ZoneId=3") && File.ReadAllBytes(marked).SequenceEqual(pdf), "saved files are marked as from the internet");
+File.Delete(marked);
+
+// The file list is kept per message and follows Gmail label changes; null means not looked at yet.
+s.SaveCopies(2, [("m5", ["g2:INBOX", "g2:Label_1"], G("Kit invoice", false))]);
+Ok(s.Files("g2:INBOX/m5") == null, "files not looked at yet");
+s.SaveFiles("g2:Label_1/m5", [new("1", "Invoice.pdf", "application/pdf", 8)]);
+s.SaveCopies(2, [("m5", ["g2:INBOX"], G("Kit invoice", true))]);
+Ok(s.Files("g2:INBOX/m5")!.Single() is { Name: "Invoice.pdf", Data: null }, "file list on every copy, kept through a label change");
+var demo = new Store(Path.Combine(Path.GetTempPath(), $"mailroom-demo-{Guid.NewGuid():N}.db"));
+demo.SeedDemo();
+Ok(demo.Files("demo3")!.Single() is { Name: "Quote 40 training tops.pdf", Data.Length: > 100 } && demo.Files("demo1")!.Count == 0, "demo mail has sample files");
+demo.DemoSent(new Draft(1, "ana@club.example", "", "", "With a file", "<p>x</p>", "x", Files: [new("9", "a.txt", "text/plain", 2, [104, 105])]));
+Ok(demo.Messages("sentitems").Single(m => m.Subject == "With a file") is var sent && demo.Files(sent.Id)!.Single() is { Id: "1", Name: "a.txt", Data: [104, 105] }, "demo send keeps the file in Sent Items");
+
+// IMAP and SMTP against a throwaway server on this PC, when one is given (README: Test server).
+if (Environment.GetEnvironmentVariable("MAILROOM_IMAP_TEST") is { Length: > 0 } imapTest) await ImapCheck.RunAsync(imapTest, Ok);
+else Console.WriteLine("skip imap: set MAILROOM_IMAP_TEST to run the IMAP checks");
+
+Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+File.Delete(path);
+File.Delete(old);
+Console.WriteLine("all checks passed");

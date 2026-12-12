@@ -1,0 +1,502 @@
+﻿<#
+Clicks through Mailroom's demo mailbox the way a person does, with real mouse clicks and key presses, and checks what the
+window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
+that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending, answering
+and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
+a sender, and attachments (saved through the Windows save box, attached through the open box, forwarded). It runs three
+times: with changes
+going through; with every change failing (--demo-offline), where what was shown must come back and a failed send keeps
+what was typed; and with sample mail arriving while minimised (--demo-arrivals), for the taskbar badge. With
+MAILROOM_IMAP_TEST set to a throwaway IMAP server on this PC (README: Test server), it runs a fourth time (--demo-imap):
+signing in to that server through Add account, Other mail, and opening its mail.
+
+    .\test\ui-test.ps1                       builds the Debug app first
+    .\test\ui-test.ps1 -NoBuild              tests the last build
+    .\test\ui-test.ps1 -FramesTo <folder>    also saves the filmed frames, to look at a jump
+
+It takes over the mouse and keyboard for about two minutes. It only ever clicks inside its own Mailroom demo windows, and it
+stops without clicking if another window is in front. It never opens your real mailbox: it starts its own copy with --demo
+on a fresh sample mailbox, and closes it at the end. Exit code 0 means every check passed.
+#>
+param([switch]$NoBuild, [string]$FramesTo)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$exe = Join-Path $root 'Mailroom\bin\x64\Debug\net10.0-windows10.0.19041.0\win-x64\Mailroom.exe'
+if (-not $NoBuild) {
+    dotnet build (Join-Path $root 'Mailroom') -v q -nologo | Out-Null
+    if ($LASTEXITCODE) { throw 'Build failed' }
+}
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Input {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, IntPtr extra);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  // Windows only lets the window in front hand over the front, so borrow its input queue for the moment of the switch.
+  public static void Bring(IntPtr h) {
+    uint me = GetCurrentThreadId(), front = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+    AttachThreadInput(me, front, true); BringWindowToTop(h); SetForegroundWindow(h); AttachThreadInput(me, front, false);
+  }
+}
+"@
+[Input]::SetProcessDPIAware() | Out-Null
+# Watches parts of the test window frame by frame (PrintWindow: its own pixels only, never what is on screen) and counts,
+# for each part, how often it changed from one frame to the next. A row that jumps or a list that redraws changes often.
+Add-Type -ReferencedAssemblies System.Drawing @"
+using System; using System.Collections.Generic; using System.Drawing; using System.Drawing.Imaging; using System.Diagnostics; using System.Runtime.InteropServices;
+public static class Frames {
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  static byte[] Bytes(Bitmap bmp, Rectangle area) {
+    var d = bmp.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    var bytes = new byte[area.Width * area.Height * 4];
+    for (int y = 0; y < area.Height; y++) Marshal.Copy(d.Scan0 + y * d.Stride, bytes, y * area.Width * 4, area.Width * 4);
+    bmp.UnlockBits(d);
+    return bytes;
+  }
+  static bool Differs(byte[] a, byte[] b) {
+    int diff = 0;
+    for (int i = 0; i < a.Length; i += 4) if (Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]) > 40) diff++;
+    return diff > a.Length / 4 / 500; // more than 0.2% of the pixels
+  }
+  // Areas are in window pixels; saveDir (optional) keeps every frame of every area as a PNG.
+  public static int[] Changes(IntPtr h, Rectangle[] areas, int ms, string saveDir) {
+    if (string.IsNullOrEmpty(saveDir)) saveDir = null; else System.IO.Directory.CreateDirectory(saveDir);
+    var counts = new int[areas.Length]; var prev = new byte[areas.Length][]; var sw = Stopwatch.StartNew();
+    for (int n = 0; sw.ElapsedMilliseconds < ms; n++) {
+      R r; GetWindowRect(h, out r);
+      using (var bmp = new Bitmap(r.Ri - r.L, r.B - r.T, PixelFormat.Format32bppArgb)) {
+        using (var g = Graphics.FromImage(bmp)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+        for (int k = 0; k < areas.Length; k++) {
+          if (saveDir != null) using (var part = bmp.Clone(areas[k], bmp.PixelFormat)) part.Save(saveDir + "\\" + n.ToString("00") + "-" + k + ".png");
+          var b = Bytes(bmp, areas[k]);
+          if (prev[k] != null && Differs(prev[k], b)) counts[k]++;
+          prev[k] = b;
+        }
+      }
+    }
+    return counts;
+  }
+}
+"@
+$A = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+$data = Join-Path $env:LOCALAPPDATA 'Mailroom'
+
+function Named($name) { $win.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name))) }
+function Rows { (Named 'Messages').FindAll($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))) }
+# Row names are what a screen reader hears: "Sender, Subject, read|unread[, flagged]"; folders: "Inbox, 2 unread".
+function Row($subject) { foreach ($r in Rows) { if ($r.Current.Name -like "*$subject*") { return $r } }; $null }
+function Open {
+    $sel = (Named 'Messages').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if ($sel.Count) { $sel[0].Current.Name } else { '' }
+}
+function Unread($rowName) { $rowName -match ', unread(,|$)' }
+function Folder($name) {
+    foreach ($f in (Named 'Folders').FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($f.Current.Name -eq $name -or $f.Current.Name -like "$name, *") { return $f }
+    }
+    $null
+}
+# The [hidden] row ("[hidden], 1 folder, closed"); its brackets would be a wildcard to -like.
+function HiddenRow {
+    foreach ($f in (Named 'Folders').FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) { if ($f.Current.Name.StartsWith('[hidden]')) { return $f } }
+    $null
+}
+function OpenFolder { (Named 'Folders').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() | ForEach-Object { $_.Current.Name } }
+function Count($folder) { if ((Folder $folder).Current.Name -match ', (\d+) unread$') { [int]$Matches[1] } else { 0 } }
+# An open menu sits in the window's tree or in a popup window of the same process.
+function MenuItem($name) {
+    $c = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+        (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)))
+    $item = $win.FindFirst($Scope::Descendants, $c)
+    if ($item) { return $item }
+    foreach ($w in $A::RootElement.FindAll($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)))) {
+        $item = $w.FindFirst($Scope::Descendants, $c); if ($item) { return $item }
+    }
+    $null
+}
+
+# Input only reaches the test window: it must be in front, and the point clicked must belong to it.
+function Front {
+    for ($i = 0; $i -lt 6; $i++) {
+        if ([Input]::GetForegroundWindow() -eq $hwnd) { return }
+        [Input]::Bring($hwnd); Start-Sleep -Milliseconds 300
+    }
+    throw 'Could not bring the Mailroom test window to the front, so nothing was clicked.'
+}
+# -Watch: instead of waiting, films the rows below the one clicked and the folder pane for 1.5 s; $moved then holds how
+# many times each changed from one frame to the next. -Right: a right-click. -Quick: the next click comes 150 ms later.
+function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick) {
+    if ($null -eq $el) { throw "Not on screen: $what" }
+    $r = $el.Current.BoundingRectangle
+    $p = New-Object Input+POINT
+    $p.X = [int]($r.X + [Math]::Min($r.Width / 2, 120)); $p.Y = [int]($r.Y + $r.Height / 2)
+    Front
+    if ([Input]::GetAncestor([Input]::WindowFromPoint($p), 3) -ne $hwnd) { throw "Another window covers '$what' in the test window, so it was not clicked." }
+    if ($Watch) {
+        $wr = New-Object Frames+R; [Frames]::GetWindowRect($hwnd, [ref]$wr) | Out-Null
+        function Area($b, $top) { New-Object System.Drawing.Rectangle ([int]($b.X - $wr.L)), ([int]($top - $wr.T)), ([int]$b.Width), ([int]($b.Bottom - $top - 4)) }
+        $areas = [System.Drawing.Rectangle[]]@((Area (Named 'Messages').Current.BoundingRectangle ($r.Bottom + 3)), (Area (Named 'Folders').Current.BoundingRectangle (Named 'Folders').Current.BoundingRectangle.Top))
+    }
+    [Input]::SetCursorPos($p.X, $p.Y) | Out-Null
+    $down, $up = if ($Right) { 8, 16 } else { 2, 4 }
+    [Input]::mouse_event($down, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 70; [Input]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero)
+    if ($Watch) { $script:moved = [Frames]::Changes($hwnd, $areas, 1500, $FramesTo) } else { Start-Sleep -Milliseconds $(if ($Quick) { 150 } else { 900 }) }
+}
+function Key($vk) {
+    Front
+    [Input]::keybd_event($vk, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 40; [Input]::keybd_event($vk, 0, 2, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 900
+}
+Add-Type -AssemblyName System.Windows.Forms
+function Typed($text) { Front; [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 400 }
+# A text box by its name (a label with the same words is not one).
+function Field($name) {
+    $win.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)),
+        (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)))))
+}
+function Value($name) { (Field $name).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+function Texts { @($win.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name }) }
+# Some text in the window starts with these words, within 3 seconds.
+function Says($start) {
+    for ($i = 0; $i -lt 10; $i++) {
+        if (Texts | Where-Object { $_ -like "$start*" }) { return $true }
+        Start-Sleep -Milliseconds 300
+    }
+    $false
+}
+# A compose window is a window of its own, found by its title; while one is in use, clicks and reads go to it. Main goes back.
+function Window($title) {
+    $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)),
+        (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $title)))))
+}
+function Compose($title) {
+    for ($i = 0; $i -lt 20; $i++) {
+        $w = Window $title
+        if ($w) { $script:win = $w; $script:hwnd = [IntPtr]$w.Current.NativeWindowHandle; Start-Sleep -Seconds 2; return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    $false
+}
+# A button whose name starts with these words: a file's button says "Name, size".
+function Buttons { @($win.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))) | ForEach-Object { $_.Current.Name }) }
+function Button($start) {
+    foreach ($b in $win.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))) { if ($b.Current.Name.StartsWith($start)) { return $b } }
+    $null
+}
+# The Windows file box Mailroom opened (Save As, Open): types a full path into it and presses Enter. It belongs to the
+# window that opened it, and UI Automation shows it inside that window.
+function Dialog($title, $path) {
+    for ($i = 0; $i -lt 20; $i++) {
+        $d = $win.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $title)))
+        if ($d) {
+            $keep = $hwnd; $script:hwnd = [IntPtr]$d.Current.NativeWindowHandle
+            Start-Sleep -Milliseconds 800
+            Typed ($path -replace '([+^%~(){}\[\]])', '{$1}'); Typed '{ENTER}'
+            $script:hwnd = $keep; Start-Sleep -Milliseconds 1200
+            return $true
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    $false
+}
+# The compose window in use has closed.
+function Shut { for ($i = 0; $i -lt 10; $i++) { if (-not [Input]::IsWindow($hwnd)) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
+function Main { $script:win = $main; $script:hwnd = $mainHwnd }
+# The open message must stay put: sampled 8 times over 1.6 seconds.
+function Steady($subject) {
+    for ($i = 0; $i -lt 8; $i++) { if ((Open) -notlike "*$subject*") { return $false }; Start-Sleep -Milliseconds 200 }
+    $true
+}
+
+$failed = 0
+function Check($what, [bool]$ok, $seen = '') {
+    if (-not $ok) { $script:failed++ }
+    Write-Host ('{0}  {1}{2}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $what, $(if ($ok) { '' } else { "   (saw: $seen)" }))
+}
+
+$agenda = 'Agenda for Monday'; $booking = 'Your booking is confirmed'; $quote = 'Quote for 40 training tops'
+$pitch = 'Pitch 2 closed on Saturday'; $news = 'This month in local football'; $invoice = 'Invoice 2026-118 paid'
+
+$tests = [ordered]@{
+    # Changes go through, as with a signed-in account.
+    '--demo' = {
+        Check 'opens the newest message at start' ((Open) -like "*$agenda*") (Open)
+        Check 'does not mark it read by itself' (Unread (Open)) (Open)
+        Check 'two unread to start' ((Count 'All inboxes') -eq 2) (Count 'All inboxes')
+
+        Click (Row $booking) 'an unread message' -Watch
+        Check 'message rows below the clicked one hold still' ($moved[0] -eq 0) "$($moved[0]) changes"
+        Check 'folder pane updates its counts without redrawing' ($moved[1] -le 1) "$($moved[1]) changes"
+        Check 'clicked message opens and stays open' (Steady $booking) (Open)
+        Check 'clicked message is marked read' (-not (Unread (Open))) (Open)
+        Key 0x28  # Down arrow, straight after the click: the keyboard must still be on the list
+        Check 'Down arrow works straight after marking read' (Steady $quote) (Open)
+        Key 0x26
+        Check 'the other unread message stays unread' (Unread (Row $agenda).Current.Name) (Row $agenda).Current.Name
+        Check 'unread count drops to 1' ((Count 'All inboxes') -eq 1) (Count 'All inboxes')
+
+        Click (Row $quote) 'a read message'
+        Check 'a read message opens and stays open' (Steady $quote) (Open)
+        Key 0x26  # Up arrow
+        Check 'Up arrow opens the message above' (Steady $booking) (Open)
+        Key 0x28  # Down arrow
+        Check 'Down arrow opens the message below' (Steady $quote) (Open)
+
+        Click (Named 'Flag') 'Flag'
+        Check 'Flag flags it' ((Open) -match ', flagged$') (Open)
+        Check 'button now says Unflag' ($null -ne (Named 'Unflag')) ''
+        Check 'still open after Flag' (Steady $quote) (Open)
+
+        Click (Named 'Mark read or unread') 'Mark read or unread'
+        Check 'Mark unread makes it unread' (Unread (Open)) (Open)
+        Click (Row $quote) 'the open message'
+        Check 'clicking the open unread message marks it read' (-not (Unread (Open))) (Open)
+
+        Click (Named 'Delete') 'Delete'
+        Check 'Delete takes it out of the list' ($null -eq (Row $quote)) ''
+        Check 'the next message opens' (Steady $pitch) (Open)
+        Click (Named 'Archive') 'Archive'
+        Check 'Archive takes it out of the list' ($null -eq (Row $pitch)) ''
+        Check 'the next message opens after Archive' (Steady $news) (Open)
+
+        Click (Named 'Move') 'Move'
+        Click (MenuItem 'Archive') 'Move menu: Archive'
+        Check 'Move to Archive takes it out of the list' ($null -eq (Row $news)) ''
+        Check 'the next message opens after Move' (Steady $invoice) (Open)
+
+        Click (Folder 'Archive') 'Archive folder'
+        Check 'Archive folder holds the archived and moved mail' ($null -ne (Row $pitch) -and $null -ne (Row $news)) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+
+        # Writing mail: a new message typed and sent, then an answer and a forward opened and closed.
+        Click (Named 'New mail') 'New mail'
+        Check 'New mail opens a compose window' (Compose 'New message') ''
+        Click (Field 'To') 'To'; Typed 'ana@example.com'
+        Click (Field 'Subject') 'Subject'; Typed 'Kit order'
+        Check 'the compose window takes the subject as its title' ($win.Current.Name -eq 'Kit order') $win.Current.Name
+        Click (Named 'Message body') 'the message body'; Typed 'Forty tops, please.'
+        Typed '^a'
+        Click (Named 'Bold') 'Bold'
+        Click (Named 'Send') 'Send'
+        Check 'Send closes the compose window' (Shut) ''
+        Main
+        Click (Folder 'Sent Items') 'Sent Items'
+        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+
+        Click (Folder 'Archive') 'Archive folder'
+        Click (Row $pitch) 'a message to answer'
+        Click (Named 'Reply all') 'Reply all'
+        Check 'Reply all opens with RE: and the subject' (Compose "RE: $pitch") ''
+        Check 'Reply all goes to the sender and leaves me out' ((Value 'To') -eq 'Groundskeeper <sender@example.com>' -and (Value 'Cc') -eq '') "To: $(Value 'To'), Cc: $(Value 'Cc')"
+        Click (Named 'Discard message') 'Discard'
+        Check 'an untouched reply closes without asking' (Shut) ''
+        Main
+        Click (Named 'Forward') 'Forward'
+        Check 'Forward opens with FW: and an empty To' ((Compose "FW: $pitch") -and (Value 'To') -eq '') ''
+        Click (Named 'Discard message') 'Discard'
+        Check 'an untouched forward closes without asking' (Shut) ''
+        Main
+
+        # Hiding a folder: it goes into a closed [hidden] group, which opens and closes when picked; Show folder puts it back.
+        Click (Folder 'Drafts') 'Drafts' -Right
+        Click (MenuItem 'Hide folder') 'folder menu: Hide folder'
+        Check 'Hide folder takes it out of the pane, into a closed [hidden]' ($null -eq (Folder 'Drafts') -and (HiddenRow).Current.Name -eq '[hidden], 1 folder, closed') (HiddenRow).Current.Name
+        Click (HiddenRow) '[hidden]'
+        Check 'picking [hidden] opens it and keeps the open folder' ($null -ne (Folder 'Drafts') -and (HiddenRow).Current.Name -like '*, open' -and (OpenFolder) -like 'Archive*') "$((HiddenRow).Current.Name); open: $(OpenFolder)"
+        Click (Folder 'Drafts') 'the hidden Drafts folder'
+        Click (HiddenRow) '[hidden]'
+        Check 'closing [hidden] around the open folder goes to All inboxes' ($null -eq (Folder 'Drafts') -and (OpenFolder) -like 'All inboxes*') "open: $(OpenFolder)"
+        Click (HiddenRow) '[hidden]'
+        Click (Folder 'Drafts') 'Drafts' -Right
+        Click (MenuItem 'Show folder') 'folder menu: Show folder'
+        Check 'Show folder puts it back, and [hidden] goes' ($null -ne (Folder 'Drafts') -and $null -eq (HiddenRow)) ''
+
+        # Trusted senders: Always show from this sender loads the pictures now and whenever their mail opens; Stop trusting undoes it.
+        Click (Folder 'All inboxes') 'All inboxes'
+        Click (Row $agenda) 'a message with a remote picture'
+        Check 'pictures blocked at first' ((Says 'Pictures in this message are blocked') -and $null -ne (Named 'Show pictures')) ((Texts) -join ' | ')
+        Click (Named 'Always show from this sender') 'Always show from this sender'
+        Check 'trusting the sender shows their pictures' ((Says 'Pictures are shown because you trust sender@example.com') -and $null -eq (Named 'Show pictures')) ((Texts) -join ' | ')
+        Click (Row $booking) 'another message'
+        Click (Row $agenda) 'the message with the picture again'
+        Check 'opened again, its pictures load at once' ((Says 'Pictures are shown because you trust') -and $null -eq (Named 'Show pictures')) ((Texts) -join ' | ')
+        Click (Named 'Stop trusting') 'Stop trusting'
+        Check 'Stop trusting blocks them again' ((Says 'Pictures in this message are blocked') -and $null -ne (Named 'Show pictures')) ((Texts) -join ' | ')
+
+        # Attachments: a received file saved with Save as; a forward takes the file along; a picked file goes with new mail.
+        Click (Row $invoice) 'a message with a file'
+        Check 'its file shows, with its size' ($null -ne (Button 'Receipt 2026-118.pdf, ')) ((Buttons) -join ' | ')
+        Click (Button 'Receipt 2026-118.pdf') 'the file' -Right
+        Click (MenuItem 'Save as') 'file menu: Save as'
+        $saved = Join-Path $scratch 'Receipt saved.pdf'
+        Check 'Save as opens the Windows save box' (Dialog 'Save As' $saved) ''
+        $bytes = if (Test-Path $saved) { [IO.File]::ReadAllBytes($saved) } else { @() }
+        Check 'the file is saved whole' ($bytes.Length -gt 100 -and [Text.Encoding]::ASCII.GetString($bytes, 0, 5) -eq '%PDF-' -and [Text.Encoding]::ASCII.GetString($bytes).TrimEnd() -like '*%%EOF') "$($bytes.Length) bytes"
+        Check 'and marked as from the internet' ((Get-Content $saved -Stream Zone.Identifier -ErrorAction SilentlyContinue) -contains 'ZoneId=3') ''
+        Click (Named 'Forward') 'Forward'
+        Check 'Forward takes the file along' ((Compose "FW: $invoice") -and $null -ne (Named 'Remove Receipt 2026-118.pdf')) ((Buttons) -join ' | ')
+        Click (Named 'Discard message') 'Discard'
+        Check 'an untouched forward with a file closes without asking' (Shut) ''
+        Main
+        Click (Named 'New mail') 'New mail'
+        Compose 'New message' | Out-Null
+        Click (Field 'To') 'To'; Typed 'ana@example.com'
+        Click (Field 'Subject') 'Subject'; Typed 'Kit sizes'
+        Click (Named 'Attach file') 'Attach'
+        Check 'Attach opens the Windows open box' (Dialog 'Open' $sizes) ''
+        Check 'the picked file is attached' ($null -ne (Named 'Remove sizes.csv')) ((Buttons) -join ' | ')
+        Click (Named 'Send') 'Send'
+        Check 'Send with a file closes the window' (Shut) ''
+        Main
+        Click (Folder 'Sent Items') 'Sent Items'
+        Click (Row 'Kit sizes') 'the sent mail with a file'
+        Check 'the sent copy lists the file' ($null -ne (Button 'sizes.csv, 21 bytes')) ((Buttons) -join ' | ')
+    }
+    # Every change fails, as with no connection: what was shown must come back.
+    '--demo --demo-offline' = {
+        Click (Row $booking) 'an unread message'
+        Check 'offline: clicked message opens and stays open' (Steady $booking) (Open)
+        Check 'offline: it goes back to unread' (Unread (Open)) (Open)
+        Check 'offline: unread count stays 2' ((Count 'All inboxes') -eq 2) (Count 'All inboxes')
+        # ponytail: the status bar's "did not go through" is not checked: UI Automation cannot see the status bar yet
+        Click (Named 'Flag') 'Flag'
+        Check 'offline: Flag leaves it unflagged and open' ((Open) -notmatch ', flagged$' -and (Steady $booking)) (Open)
+        Click (Named 'Delete') 'Delete'
+        Check 'offline: Delete puts it back' ($null -ne (Row $booking)) ''
+        Check 'offline: and opens it again' (Steady $booking) (Open)
+        Click (Row $quote) 'a read message'
+        Check 'offline: the next click opens that one and it stays' (Steady $quote) (Open)
+
+        # A send that fails keeps everything typed; closing it then asks before throwing it away.
+        Click (Named 'New mail') 'New mail'
+        Compose 'New message' | Out-Null
+        Click (Field 'To') 'To'; Typed 'ana@example.com'
+        Click (Field 'Subject') 'Subject'; Typed 'Kit order'
+        Click (Named 'Message body') 'the message body'; Typed 'Forty tops, please.'
+        Click (Named 'Send') 'Send'
+        Check 'offline: a failed send leaves the window open, as typed' ([Input]::IsWindow($hwnd) -and (Value 'To') -eq 'ana@example.com' -and (Value 'Subject') -eq 'Kit order') "To: $(Value 'To'), Subject: $(Value 'Subject')"
+        Check 'offline: it says it was not sent' (Says 'Not sent') ((Texts) -join ' | ')
+        Click (Named 'Discard message') 'Discard'
+        Check 'offline: Discard asks first' ([Input]::IsWindow($hwnd) -and $null -ne (Named 'Discard')) ''
+        Click (Named 'Discard') 'Discard, in the question'
+        Check 'offline: and closes once you say Discard' (Shut) ''
+        Main
+    }
+    # A sample message comes in every 2 seconds while the window is not in front (--demo-arrivals). The count of new mail
+    # goes on the taskbar button and in the window title; the test reads the title.
+    '--demo --demo-arrivals' = {
+        $new = 'New booking request'
+        function Arrived { @(Rows | Where-Object { $_.Current.Name -like "*$new*" }).Count }
+        Front
+        Start-Sleep -Milliseconds 500
+        Check 'badge: none while Mailroom is in front' ($win.Current.Name -eq 'Mailroom') $win.Current.Name
+        $before = Arrived
+        [Input]::ShowWindow($hwnd, 6) | Out-Null  # minimise: Mailroom is no longer in front
+        Start-Sleep -Seconds 5
+        $title = $win.Current.Name
+        Check 'badge: mail that came in meanwhile is counted' ($title -match '^Mailroom \((\d) new\)$' -and [int]$Matches[1] -ge 2) $title
+        Check 'badge: the count matches the new unread mail' ($title -eq "Mailroom ($((Arrived) - $before) new)") "$title, $((Arrived) - $before) arrived"
+        [Input]::ShowWindow($hwnd, 9) | Out-Null  # restore
+        Front
+        Start-Sleep -Milliseconds 800
+        Check 'badge: switching back to Mailroom clears it' ($win.Current.Name -eq 'Mailroom') $win.Current.Name
+        Check 'badge: the new mail is in the list, unread' (Unread (Row $new).Current.Name) (Row $new).Current.Name
+
+        # The unread mail on top (what came in, then Agenda and booking), clicked one after another quickly, while the rows
+        # below are filmed: each clicked row turns read in place, so nothing below it moves.
+        $quick = @(Rows | Where-Object { Unread $_.Current.Name })
+        $wr = New-Object Frames+R; [Frames]::GetWindowRect($hwnd, [ref]$wr) | Out-Null
+        $list = (Named 'Messages').Current.BoundingRectangle; $top = $quick[-1].Current.BoundingRectangle.Bottom + 3
+        $below = [System.Drawing.Rectangle[]]@(New-Object System.Drawing.Rectangle ([int]($list.X - $wr.L)), ([int]($top - $wr.T)), ([int]$list.Width), ([int]($list.Bottom - $top - 4)))
+        $film = [powershell]::Create().AddScript({ param($h, $a, $d) [Frames]::Changes($h, $a, 2500, $d) }).AddArgument($hwnd).AddArgument($below).AddArgument($FramesTo)
+        $job = $film.BeginInvoke()
+        foreach ($r in $quick) { Click $r 'an unread message, quickly' -Quick }
+        $jumps = $film.EndInvoke($job)[0]; $film.Dispose()
+        Check "quick clicks: $($quick.Count) unread messages clicked, the rows below hold still" ($quick.Count -ge 4 -and $jumps -eq 0) "$($quick.Count) clicked, $jumps changes below"
+        Start-Sleep -Milliseconds 800
+        Check 'quick clicks: every one of them is read' (@(Rows | Where-Object { Unread $_.Current.Name }).Count -eq 0) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+    }
+}
+
+# Other mail (IMAP), only when a test server is given (README: Test server): signs in through the box, a wrong password
+# first, and opens the server's mail. The check program runs first and leaves its sample mail on the server.
+if ($env:MAILROOM_IMAP_TEST) {
+    $imapServer, $imapUser, $imapPassword = $env:MAILROOM_IMAP_TEST -split ' '
+    Remove-Item (Join-Path ([IO.Path]::GetTempPath()) 'mailroom-demo-imap') -Recurse -Force -ErrorAction SilentlyContinue
+    dotnet run --project (Join-Path $root 'check') | Out-Null
+    if ($LASTEXITCODE) { throw 'The checks failed, so the IMAP test server has no sample mail' }
+    $tests['--demo --demo-imap'] = {
+        $fixtures = 'Fixtures for May'
+        function Type-Into($field, $text) { Click (Field $field) $field; Typed '^a'; Typed ($text -replace '([+^%~(){}\[\]])', '{$1}') }
+        Click (Named 'Add account') 'Add account'
+        Click (MenuItem 'Other mail (IMAP)') 'Other mail (IMAP)'
+        Check 'imap: the sign-in box opens' ($null -ne (Field 'Email address')) ''
+        Type-Into 'Email address' $imapUser; Type-Into 'Password' 'wrong'; Type-Into 'Mail server' $imapServer; Type-Into 'Your name' 'Tester'
+        Click (Named 'Sign in') 'Sign in'
+        for ($i = 0; $i -lt 3 -and -not (Says 'The server did not accept'); $i++) { }  # the server waits a little after a wrong password
+        Check 'imap: a wrong password is refused, the box stays' ((Says 'The server did not accept') -and $null -ne (Field 'Email address')) ((Texts) -join ' | ')
+        Type-Into 'Password' $imapPassword
+        Click (Named 'Sign in') 'Sign in'
+        for ($i = 0; $i -lt 20 -and $null -ne (Field 'Email address'); $i++) { Start-Sleep -Milliseconds 300 }
+        Check 'imap: the right one signs in and the box closes' ($null -eq (Field 'Email address')) ((Texts) -join ' | ')
+        Check 'imap: the account shows, marked IMAP' ($null -ne (Folder "$imapUser, IMAP")) ''
+        for ($i = 0; $i -lt 30 -and $null -eq (Row $fixtures); $i++) { Start-Sleep -Milliseconds 500 }
+        Check 'imap: its mail comes into All inboxes, unread' ((Row $fixtures) -and (Unread (Row $fixtures).Current.Name)) "$((Row $fixtures).Current.Name)"
+        Click (Row $fixtures) $fixtures
+        Check 'imap: it opens' ((Open) -like "*$fixtures*") (Open)
+        Start-Sleep -Seconds 2
+        Check 'imap: opening marks it read' (-not (Unread (Row $fixtures).Current.Name)) (Row $fixtures).Current.Name
+        Start-Sleep -Seconds 16  # the next sync reads the server's flags
+        Check 'imap: still read after the next sync, so the server has it' (-not (Unread (Row $fixtures).Current.Name)) (Row $fixtures).Current.Name
+    }
+}
+
+# A folder of its own for the files the test attaches and saves, removed at the end.
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('mailroom-ui-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory $scratch | Out-Null
+$sizes = Join-Path $scratch 'sizes.csv'
+[IO.File]::WriteAllText($sizes, "size,count`nS,10`nM,20`n")  # 21 bytes
+
+foreach ($mode in $tests.Keys) {
+    Write-Host "-- Mailroom.exe $mode"
+    Get-ChildItem $data -Filter 'demo.db*' -ErrorAction SilentlyContinue | Remove-Item  # a fresh sample mailbox each time
+    $proc = Start-Process $exe -ArgumentList $mode -PassThru
+    for ($i = 0; $i -lt 40 -and $proc.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $proc.Refresh() }
+    $hwnd = $proc.MainWindowHandle
+    try {
+        if ($hwnd -eq 0) { throw 'The Mailroom window did not open' }
+        Start-Sleep -Seconds 4
+        $win = $main = $A::FromHandle($hwnd); $mainHwnd = $hwnd
+        & $tests[$mode]
+        Check 'app still running' (-not $proc.HasExited) ''
+    }
+    catch { $failed++; Write-Host "STOPPED  $($_.Exception.Message)" }
+    finally {
+        if (-not $proc.HasExited) { $proc.CloseMainWindow() | Out-Null; $proc.WaitForExit(8000) | Out-Null }
+        Check 'closes cleanly' ($proc.HasExited -and $proc.ExitCode -eq 0) $(if ($proc.HasExited) { 'exit code 0x{0:X}' -f $proc.ExitCode } else { 'still running' })
+        if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit(5000) | Out-Null }
+    }
+}
+
+Remove-Item $scratch -Recurse -Force
+Write-Host $(if ($failed) { "$failed check(s) failed" } else { 'All checks passed' })
+exit [int]($failed -gt 0)

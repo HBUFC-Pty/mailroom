@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runnable check for the store, see README -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Mailroom\Store.cs" />
+    <Compile Include="..\Mailroom\Compose.cs" />
+    <Compile Include="..\Mailroom\Attachments.cs" />
+    <Compile Include="..\Mailroom\ImapSync.cs" />
+    <Compile Include="..\Mailroom\GmailSync.cs" />
+    <Compile Include="..\Mailroom\GraphSync.cs" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="MailKit" Version="5.1.0" />
+    <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />
+    <PackageReference Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.93.0" />
+  </ItemGroup>
+</Project>

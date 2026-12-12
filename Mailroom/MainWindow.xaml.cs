@@ -1,0 +1,615 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Net;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Identity.Client;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Windows.UI.Text;
+
+namespace Mailroom;
+
+public sealed record FolderRow(string? Id, string Name, string Count, Thickness Pad, bool Header = false, string Kind = "", Brush? Dot = null, string? Title = null,
+    long Account = 0, bool Hidden = false, string? Speak = null)
+{
+    public override string ToString() => Speak ?? Name + (Kind != "" ? ", " + Kind : "") + (Count != "" ? $", {Count} unread" : ""); // what a screen reader says
+}
+
+// A row of the message list. A new read or flag state redraws its text in place, so the row itself stays on screen.
+public sealed class MsgItem(Msg m) : INotifyPropertyChanged
+{
+    public Msg M { get; private set; } = m;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public void Set(Msg m) { if (M == m) return; M = m; PropertyChanged?.Invoke(this, new(nameof(M))); }
+    public override string ToString() => M.ToString(); // what a screen reader says
+}
+
+public static class Ui
+{
+    static SolidColorBrush B(uint rgb) => new(ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+    // ponytail: colour by account id, so a removed account shifts nobody else's; a colour picker when someone wants their own
+    static readonly SolidColorBrush[] Palette = [B(0x60CDFF), B(0xF7A35C), B(0xC3B6FF), B(0x6CCB5F), B(0xFF8A80)];
+    static readonly SolidColorBrush White = B(0xFFFFFF);
+
+    public static Brush Dot(long accountId) => Palette[(int)(Math.Max(accountId - 1, 0) % Palette.Length)];
+    // In the message list the dot only tells accounts apart, so it stays empty while there is one account.
+    public static bool ManyAccounts;
+    public static Brush? RowDot(long accountId) => ManyAccounts ? Dot(accountId) : null;
+    public static Brush SubjectColor(bool isRead) => isRead ? White : Palette[0];
+    public static FontWeight Weight(bool isRead) => isRead ? FontWeights.Normal : FontWeights.SemiBold;
+    public static FontWeight Bold(bool on) => on ? FontWeights.SemiBold : FontWeights.Normal;
+    public static Visibility Shown(Brush? b) => b != null ? Visibility.Visible : Visibility.Collapsed;
+
+    public static string When(DateTimeOffset t)
+    {
+        var l = t.LocalDateTime;
+        return l.Date == DateTime.Today ? l.ToString("HH:mm") : l > DateTime.Today.AddDays(-6) ? l.ToString("ddd HH:mm") : l.ToString("dd/MM/yyyy");
+    }
+}
+
+public sealed partial class MainWindow : Window
+{
+    const string All = "*all";
+
+    // Mail HTML is untrusted: scripts are off, and this policy blocks every remote load (tracking pictures included) until Show pictures.
+    // Dark: the mail is inverted and pictures inverted back, so mail written for white paper reads on the card (#27272C).
+    // Blocked pictures stay inverted so their alt text reads.
+    static string Page(string html, bool pics, bool light) =>
+        $"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{(pics ? " https: http:" : "")}; style-src 'unsafe-inline'; font-src data:\">"
+        + "<style>html{background:#fff;color-scheme:light}body{font-family:'Segoe UI',sans-serif;font-size:14px;margin:12px;color:#1b1b1b;overflow-wrap:anywhere}"
+        + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}"
+            + $"#dark,#dark :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
+        + "</style>" + (light ? "" : "<div id=dark>") + (html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>");
+
+    static readonly Regex RemotePic = new("""<img[^>]+src\s*=\s*["']?https?:""", RegexOptions.IgnoreCase);
+
+    readonly Store store;
+    readonly bool demo;
+    // --demo-offline: every change fails, as with no connection.
+    readonly bool demoOffline = Environment.GetCommandLineArgs().Contains("--demo-offline");
+    readonly CancellationTokenSource cts = new();
+    GraphSync? sync;
+    GmailSync? gmail;
+    ImapSync? imap;
+    string? folderId, readId, shownView;
+    string html = "", senderEmail = ""; // the open message, and its From address ("" when not known)
+    readonly HashSet<long> openHidden = []; // accounts whose [hidden] group is open; all start closed
+    bool refreshing, pics, auto;
+    int openIndex;
+    ObservableCollection<MsgItem> shown = [];
+    Msg? Picked => (MsgList.SelectedItem as MsgItem)?.M; // the message selected in the list
+    readonly ObservableCollection<FolderRow> folderRows = [];
+    string? reopen; // a message whose move failed, to open again once it is back in the list
+    bool active; // the window is in front
+    HashSet<string> seen = []; // Inbox messages that were there when Mailroom was last in front
+    // Changes on their way to the server, shown in the list until the server's answer is stored. null = gone from this view.
+    readonly Dictionary<string, Func<Msg, Msg?>> pending = [];
+
+    public MainWindow(Store store, bool demo)
+    {
+        this.store = store;
+        this.demo = demo;
+        InitializeComponent();
+        FolderList.ItemsSource = folderRows;
+        Title = "Mailroom";
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Mailroom.ico"));
+        // Clicking the message that is already open (opened at start, or after a delete) marks it read too.
+        MsgList.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
+        {
+            if ((e.OriginalSource as FrameworkElement)?.DataContext is MsgItem { M: { IsRead: false } m } && m.Id == readId) _ = Change(m, read: true);
+        }), true);
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleBar);
+        AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
+        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        Closed += (_, _) => cts.Cancel();
+        Activated += (_, e) =>
+        {
+            if (cts.IsCancellationRequested) return; // closing: the window is gone and cannot take a title
+            active = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (!active) seen = store.Inbox().Select(m => m.Id).ToHashSet();
+            Badge();
+        };
+        Root.Loaded += async (_, _) => await StartAsync();
+    }
+
+    async Task StartAsync()
+    {
+        // 1440 x 900, or 92% of the screen when that is smaller, centred.
+        var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+        var scale = Root.XamlRoot.RasterizationScale;
+        int w = (int)Math.Min(1440 * scale, area.Width * 0.92), h = (int)Math.Min(900 * scale, area.Height * 0.92);
+        AppWindow.MoveAndResize(new(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
+        if (seen.Count == 0) seen = store.Inbox().Select(m => m.Id).ToHashSet(); // mail that comes in from now on counts as new until you look
+        Refresh();
+        // Files opened last time: their apps have them by now. One still open stays until the next start.
+        foreach (var d in Directory.Exists(Path.Combine(Paths.Data, "Opened")) ? Directory.GetDirectories(Path.Combine(Paths.Data, "Opened")) : [])
+            try { Directory.Delete(d, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+
+        await Body.EnsureCoreWebView2Async();
+        Body.CoreWebView2.Settings.IsScriptEnabled = false;
+        Body.CoreWebView2.NavigationStarting += (_, e) => { if (!e.Uri.StartsWith("data:")) { e.Cancel = true; OpenOutside(e.Uri); } };
+        Body.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; OpenOutside(e.Uri); };
+        Show();
+
+        if (demo)
+        {
+            StatusText.Text = "Demo mailbox: sample mail stored on this PC, no account signed in";
+            // --demo-arrivals: while the window is not in front, a sample message comes in every 2 seconds (for the badge test).
+            if (Environment.GetCommandLineArgs().Contains("--demo-arrivals"))
+            {
+                var timer = DispatcherQueue.CreateTimer();
+                timer.Interval = TimeSpan.FromSeconds(2);
+                timer.Tick += (_, _) => { if (!active) { store.DemoArrival(); Refresh(); } };
+                timer.Start();
+            }
+            // --demo-imap: Other mail signs in too (for the UI test, against a test server on this PC), its passwords kept in a temp folder.
+            if (Environment.GetCommandLineArgs().Contains("--demo-imap")) StartImap(Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mailroom-demo-imap")).FullName);
+            return;
+        }
+        StatusText.Text = store.Accounts().Count == 0 ? "Add an account to start" : "Checking for new mail";
+        gmail = GmailSync.TryCreate(store);
+        if (gmail != null)
+        {
+            gmail.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
+            gmail.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+            _ = gmail.RunAsync(cts.Token);
+        }
+        StartImap(null);
+        if (GraphSync.ClientId == "") return;
+        sync = await GraphSync.CreateAsync(store);
+        sync.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
+        sync.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+        _ = sync.RunAsync(cts.Token);
+    }
+
+    void StartImap(string? dir)
+    {
+        imap = new ImapSync(store, dir);
+        imap.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
+        imap.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+        _ = imap.RunAsync(cts.Token);
+    }
+
+    static void OpenOutside(string uri)
+    {
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme is "https" or "http" or "mailto") _ = Launcher.LaunchUriAsync(u);
+    }
+
+    static string Num(int n) => n > 0 ? n.ToString() : "";
+
+    void Refresh()
+    {
+        refreshing = true;
+        var accounts = store.Accounts().Select(a => (A: a, Folders: store.Folders(a.Id))).ToList();
+        var rows = new List<FolderRow> { new(All, "All inboxes", Num(accounts.SelectMany(x => x.Folders).Where(f => f.Name == "Inbox").Sum(f => f.Unread)), new(0)) };
+        foreach (var (a, folders) in accounts)
+        {
+            rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, GmailSync.Owns(a) ? "Google" : ImapSync.Owns(a) ? "IMAP" : demo ? "Demo" : "Microsoft 365", Ui.Dot(a.Id)));
+            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
+            rows.AddRange(folders.Where(f => !f.Hidden).Select(f => Row(f, 16)));
+            // Hidden folders: one closed [hidden] row at the bottom; picking it opens or closes the group.
+            var hidden = folders.Where(f => f.Hidden).ToList();
+            if (hidden.Count == 0) continue;
+            var open = openHidden.Contains(a.Id);
+            rows.Add(new($"hidden:{a.Id}", "[hidden]", "", new(16, 0, 0, 0), Kind: open ? "▾" : "▸", Account: a.Id,
+                Speak: $"[hidden], {hidden.Count} folder{(hidden.Count == 1 ? "" : "s")}, {(open ? "open" : "closed")}"));
+            if (open) rows.AddRange(hidden.Select(f => Row(f, 32)));
+        }
+        folderId ??= All;
+        // Row by row, so a new unread count redraws that one row, not the whole pane.
+        Rows.Sync(folderRows, rows, r => r.Id ?? "account " + r.Name);
+        FolderList.SelectedItem = folderRows.FirstOrDefault(r => r.Id == folderId);
+        LiveText.Text = demo ? "Demo mailbox" : $"{accounts.Count} account{(accounts.Count == 1 ? "" : "s")} connected";
+        Ui.ManyAccounts = accounts.Count > 1;
+        ShowList();
+        Badge();
+        refreshing = false;
+    }
+
+    // New since you looked: unread Inbox mail that came in while Mailroom was not in front, on the taskbar button and in the
+    // window title (what Alt+Tab and the taskbar preview show). Switching to Mailroom clears it.
+    void Badge()
+    {
+        var n = active ? 0 : store.Inbox().Count(m => !m.IsRead && !seen.Contains(m.Id));
+        Taskbar.Badge(Win32Interop.GetWindowFromWindowId(AppWindow.Id), n);
+        Title = n > 0 ? $"Mailroom ({n} new)" : "Mailroom";
+    }
+
+    void ShowList()
+    {
+        var q = Search.Text.Trim();
+        var view = q != "" ? "?" + q : folderId;
+        var items = (q != "" ? store.Search(q) : folderId == All ? store.Inbox() : folderId != null ? store.Messages(folderId) : [])
+            .Select(m => pending.TryGetValue(m.Id, out var change) ? change(m) : m).OfType<Msg>().ToList();
+        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderRow r ? r.Title ?? r.Name : "";
+        auto = true;
+        // Another folder or search starts a fresh list at the top; the same one is updated row by row, so it keeps its scroll position.
+        var rows = items.Select(m => new MsgItem(m)).ToList();
+        if (view != shownView) { MsgList.ItemsSource = shown = new(rows); openIndex = 0; shownView = view; }
+        else Rows.Sync(shown, rows, r => r.M.Id, (row, now) => row.Set(now.M));
+        // The open message again (or one whose move failed), or the one that took its place when it was moved away.
+        MsgList.SelectedItem = shown.FirstOrDefault(r => r.M.Id == (reopen ?? readId)) ?? shown.ElementAtOrDefault(Math.Min(openIndex, shown.Count - 1));
+        reopen = null;
+        auto = false;
+        if (shown.Count == 0) { readId = null; html = ""; ReadSubject.Text = ""; Show(); }
+        Buttons();
+    }
+
+    void Buttons()
+    {
+        var m = Picked;
+        foreach (var b in new Control[] { DeleteButton, ArchiveButton, MoveButton, FlagButton, ReadButton }) b.IsEnabled = m != null;
+        FlagText.Text = m is { IsFlagged: true } ? "Unflag" : "Flag";
+        ReadText.Text = m is { IsRead: true } ? "Mark unread" : "Mark read";
+    }
+
+    // Shows the change at once, sends it, then shows what got stored. If it fails, the stored state comes back and the status bar says why.
+    async Task Change(Msg m, bool? read = null, bool? flag = null, string? to = null)
+    {
+        if (!pending.TryAdd(m.Id, x => to != null ? null : x with { IsRead = read ?? x.IsRead, IsFlagged = flag ?? x.IsFlagged })) return;
+        DispatcherQueue.TryEnqueue(ShowList); // not inline: this can run inside the list's own selection change
+        try
+        {
+            if (demo && !ImapSync.Owns(store.AccountOf(m.Id)))
+            {
+                await Task.Delay(300); // about one server round trip, so the demo behaves like real mail
+                if (demoOffline) throw new HttpRequestException("demo started with --demo-offline");
+                store.ApplyOne(to ?? m.FolderId, JsonSerializer.Serialize(new Dictionary<string, object>(GraphSync.Patch(read, flag)) { ["id"] = m.Id }));
+            }
+            else if (GmailSync.Owns(store.AccountOf(m.Id))) await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).ChangeAsync(m, read, flag, to);
+            else if (ImapSync.Owns(store.AccountOf(m.Id))) await imap!.ChangeAsync(m, read, flag, to);
+            else await (sync ?? throw new SignInNeededException("Microsoft sign-in is not set up on this PC.")).ChangeAsync(m, read, flag, to);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex is SignInNeededException ? ex.Message : "That change did not go through: " + ex.Message;
+            if (to != null) reopen = m.Id; // it comes back into the list: open it again, not the one that took its place
+        }
+        finally { pending.Remove(m.Id); Refresh(); }
+    }
+
+    void Delete_Click(object sender, RoutedEventArgs e) { if (Picked is Msg m) _ = Change(m, to: "deleteditems"); }
+
+    void Archive_Click(object sender, RoutedEventArgs e) { if (Picked is Msg m) _ = Change(m, to: "archive"); }
+
+    void Flag_Click(object sender, RoutedEventArgs e) { if (Picked is Msg m) _ = Change(m, flag: !m.IsFlagged); }
+
+    void Read_Click(object sender, RoutedEventArgs e) { if (Picked is Msg m) _ = Change(m, read: !m.IsRead); }
+
+    void New_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.New);
+
+    void Reply_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Reply);
+
+    void ReplyAll_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.ReplyAll);
+
+    void Forward_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Forward);
+
+    // A compose window: empty for New mail (from the open folder's account), or answering or forwarding the open message from its account.
+    async Task Write(Compose.Kind kind)
+    {
+        var senders = store.Accounts().Where(a => demo || GmailSync.Owns(a) || ImapSync.Owns(a)).ToList();
+        var m = kind == Compose.Kind.New ? null : Picked;
+        if (kind != Compose.Kind.New && m == null) return;
+        var account = m != null ? store.AccountOf(m.Id) : senders.FirstOrDefault(a => store.Folders(a.Id).Any(f => f.Id == folderId)) ?? senders.FirstOrDefault();
+        Original? o = null;
+        if (m != null)
+        {
+            try
+            {
+                if (kind == Compose.Kind.Forward) StatusText.Text = "Getting the message and its files";
+                o = ImapSync.Owns(account!) ? await imap!.OriginalAsync(m, kind == Compose.Kind.Forward)
+                    : demo ? new($"{m.Sender} <sender@example.com>", "", account!.Email, "", m.Subject, m.Received, store.Body(m.Id) ?? "<p>" + WebUtility.HtmlEncode(m.Preview) + "</p>",
+                        $"<{m.Id}@demo.example.com>", Files: store.Files(m.Id))
+                    : GmailSync.Owns(account!) ? await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).OriginalAsync(m, kind == Compose.Kind.Forward)
+                    : throw new SignInNeededException("Answering Microsoft 365 mail comes with Microsoft 365 sign-in.");
+                if (kind == Compose.Kind.Forward) StatusText.Text = "";
+            }
+            catch (Exception ex) when (ex is HttpRequestException or SignInNeededException)
+            {
+                StatusText.Text = ex is SignInNeededException ? ex.Message : "Could not load that message to answer it: " + ex.Message;
+                return;
+            }
+        }
+        new ComposeWindow(senders, Compose.Start(kind, account?.Id ?? 0, account?.Email ?? "", o), Send).Activate();
+    }
+
+    // Sends one message, or throws with the reason; the compose window keeps the message until this returns.
+    async Task Send(Draft d)
+    {
+        if (ImapSync.Owns(store.Accounts().Single(a => a.Id == d.AccountId))) await imap!.SendAsync(d);
+        else if (demo)
+        {
+            await Task.Delay(300);
+            if (demoOffline) throw new HttpRequestException("the demo was started with --demo-offline.");
+            store.DemoSent(d);
+            Refresh();
+            return;
+        }
+        else await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).SendAsync(d);
+        StatusText.Text = "Sent: " + (d.Subject == "" ? "(no subject)" : d.Subject);
+    }
+
+    void MoveMenu_Opening(object sender, object e)
+    {
+        MoveMenu.Items.Clear();
+        if (Picked is not Msg m) return;
+        // Drafts, Sent and Starred are not places to move mail to, and Deleted Items is the Delete button.
+        foreach (var f in store.Folders(m.AccountId).Where(f => f.Id != m.FolderId && f.Name is not ("Drafts" or "Sent Items" or "Starred" or "Deleted Items")))
+        {
+            var item = new MenuFlyoutItem { Text = f.Name };
+            item.Click += (_, _) => _ = Change(m, to: f.Id);
+            MoveMenu.Items.Add(item);
+        }
+    }
+
+    void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (refreshing) return;
+        if (FolderList.SelectedItem is not FolderRow { Id: { } id })
+        {
+            // An account name is a heading, not a folder: keep the folder that was open.
+            refreshing = true;
+            FolderList.SelectedItem = folderRows.FirstOrDefault(r => r.Id == folderId);
+            refreshing = false;
+            return;
+        }
+        if (id.StartsWith("hidden:"))
+        {
+            var account = ((FolderRow)FolderList.SelectedItem).Account;
+            if (!openHidden.Remove(account)) openHidden.Add(account);
+            // Closing the group around the open folder goes back to All inboxes, so the pane always shows what is open.
+            else if (folderRows.Any(r => r.Id == folderId && r.Hidden)) folderId = All;
+            DispatcherQueue.TryEnqueue(Refresh); // not inline: the pane is in the middle of its own selection change
+            return;
+        }
+        folderId = id;
+        if (Search.Text != "") Search.Text = ""; else ShowList();
+    }
+
+    // Right-click (or the menu key) on a folder: Hide folder, or Show folder for one in [hidden]. Inbox stays.
+    void FolderList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderRow { Id: { } id, Header: false, Name: not "Inbox" } row || id == All || id.StartsWith("hidden:")) return;
+        var item = new MenuFlyoutItem { Text = row.Hidden ? "Show folder" : "Hide folder", Icon = new FontIcon { Glyph = row.Hidden ? "" : "" } };
+        item.Click += (_, _) =>
+        {
+            store.HideFolder(id, !row.Hidden);
+            if (!row.Hidden && id == folderId) openHidden.Add(row.Account); // hiding the open folder: it stays in view, in [hidden]
+            Refresh();
+        };
+        var menu = new MenuFlyout { Items = { item } };
+        var at = (FrameworkElement)e.OriginalSource;
+        if (e.TryGetPosition(at, out var p)) menu.ShowAt(at, p); else menu.ShowAt(at);
+        e.Handled = true;
+    }
+
+    void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e) => ShowList();
+
+    async void MsgList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var picked = !auto; // chosen by the person, not put back by a refresh
+        Buttons();
+        if (MsgList.SelectedIndex >= 0) openIndex = MsgList.SelectedIndex;
+        if (Picked is not Msg m || m.Id == readId) return;
+        readId = m.Id;
+        if (picked && !m.IsRead) _ = Change(m, read: true);
+        pics = false;
+        LightToggle.IsChecked = false;
+        var account = store.AccountOf(m.Id);
+        ReadSubject.Text = m.Subject;
+        ReadFrom.Text = m.Sender;
+        ReadInitial.Text = m.Sender.FirstOrDefault(char.IsLetterOrDigit).ToString().ToUpperInvariant().Trim('\0');
+        ReadIn.Text = "In " + account.Email;
+        ReadDate.Text = m.Received.LocalDateTime.ToString("ddd d MMM, HH:mm");
+        html = store.Body(m.Id) ?? WebUtility.HtmlEncode(m.Preview);
+        senderEmail = m.SenderEmail;
+        pics = store.IsTrusted(senderEmail);
+        ShowFiles(m, store.Files(m.Id) ?? []);
+        Show();
+        try
+        {
+            var fetch = GmailSync.Owns(account) ? gmail?.BodyAsync(m.Id) : ImapSync.Owns(account) ? imap?.BodyAsync(m.Id) : sync?.BodyAsync(m.Id);
+            if (fetch == null) return;
+            var body = await fetch;
+            if (readId == m.Id && body != html) { html = body; Show(); }
+            if (readId == m.Id && ImapSync.Owns(account)) ShowFiles(m, store.Files(m.Id) ?? []); // listed as the body came down
+        }
+        catch (Exception ex) when (ex is HttpRequestException or MsalException or SignInNeededException)
+        {
+            if (readId == m.Id) { html = "<p>This message is not on this PC yet and could not be downloaded: " + WebUtility.HtmlEncode(ex.Message) + "</p>"; Show(); }
+            return;
+        }
+        // Gmail mail whose body was stored before Mailroom kept file lists: one more read, once.
+        // ponytail: Microsoft 365 mail shows no files until its sign-in is back; read Graph's attachments list then
+        try
+        {
+            if (gmail != null && GmailSync.Owns(account) && store.Files(m.Id) == null && await gmail.FilesAsync(m.Id) is var files && readId == m.Id) ShowFiles(m, files);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or SignInNeededException) { } // offline: the list comes next time it opens
+        // Gmail mail stored before addresses were kept: look the sender up once, only when there are pictures to decide on.
+        if (senderEmail != "" || readId != m.Id || !RemotePic.IsMatch(html) || gmail == null || !GmailSync.Owns(account)) return;
+        try
+        {
+            var from = await gmail.SenderEmailAsync(m);
+            if (readId == m.Id && from != "") { senderEmail = from; pics = store.IsTrusted(from); Show(); }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or SignInNeededException) { } // no address: the picture bar offers Show pictures only
+    }
+
+    // ponytail: NavigateToString caps at 2 MB; stream big mail through a virtual host when one turns up
+    void Show()
+    {
+        if (Body.CoreWebView2 == null) return; // StartAsync calls this again once the viewer is up; the card stays visible until then
+        Card.Visibility = readId != null ? Visibility.Visible : Visibility.Collapsed;
+        NoMsg.Visibility = readId != null ? Visibility.Collapsed : Visibility.Visible;
+        // ponytail: trust goes by the From address, which a forger can copy; it only ever decides whether pictures load
+        var trusted = store.IsTrusted(senderEmail);
+        PicBanner.Visibility = RemotePic.IsMatch(html) && (!pics || trusted) ? Visibility.Visible : Visibility.Collapsed;
+        PicText.Text = trusted ? $"Pictures are shown because you trust {senderEmail}." : "Pictures in this message are blocked to stop read tracking.";
+        ShowPicsButton.Visibility = trusted ? Visibility.Collapsed : Visibility.Visible;
+        TrustButton.Content = trusted ? "Stop trusting" : "Always show from this sender";
+        TrustButton.Visibility = senderEmail != "" ? Visibility.Visible : Visibility.Collapsed;
+        Body.CoreWebView2.NavigateToString(Page(html, pics, LightToggle.IsChecked == true));
+    }
+
+    // The open message's files, one button each: click opens, right-click (or the menu key) also offers Save as.
+    void ShowFiles(Msg m, List<Attachment> files)
+    {
+        FilesPanel.Children.Clear();
+        foreach (var a in files)
+        {
+            var b = new Button
+            {
+                Padding = new(10, 6, 12, 6), Background = new SolidColorBrush(ColorHelper.FromArgb(255, 0x32, 0x32, 0x38)),
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 8,
+                    Children =
+                    {
+                        new FontIcon { Glyph = "", FontSize = 16, Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x60, 0xCD, 0xFF)) },
+                        new TextBlock { Text = a.Name, MaxWidth = 260, TextTrimming = TextTrimming.CharacterEllipsis },
+                        new TextBlock { Text = Files.Size(a.Size), Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xA8, 0xA8, 0xA8)) },
+                    },
+                },
+            };
+            AutomationProperties.SetName(b, a.ToString());
+            ToolTipService.SetToolTip(b, Files.Runs(a.Name) ? $"{a.Name}: this kind of file can run a program, so Mailroom saves it rather than opening it." : a.Name);
+            b.Click += (_, _) => _ = OpenFile(m, a, false);
+            var open = new MenuFlyoutItem { Text = "Open", Icon = new FontIcon { Glyph = "" } };
+            var save = new MenuFlyoutItem { Text = "Save as", Icon = new FontIcon { Glyph = "" } };
+            open.Click += (_, _) => _ = OpenFile(m, a, false);
+            save.Click += (_, _) => _ = OpenFile(m, a, true);
+            b.ContextFlyout = new MenuFlyout { Items = { open, save } };
+            FilesPanel.Children.Add(b);
+        }
+        FilesBar.Visibility = files.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Open writes the file to Mailroom's own folder and hands it to its usual app; a file that can run a program is only saved.
+    async Task OpenFile(Msg m, Attachment a, bool saveAs)
+    {
+        try
+        {
+            var data = a.Data ?? (ImapSync.Owns(store.AccountOf(m.Id)) ? await imap!.FileAsync(m.Id, a)
+                : await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).FileAsync(m.Id, a));
+            var name = Files.SafeName(a.Name);
+            if (saveAs || Files.Runs(name))
+            {
+                var ext = Path.GetExtension(name);
+                var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id)
+                {
+                    SuggestedFileName = Path.GetFileNameWithoutExtension(name), SuggestedStartLocation = Microsoft.Windows.Storage.Pickers.PickerLocationId.Downloads,
+                };
+                picker.FileTypeChoices.Add(ext == "" ? "File" : ext.TrimStart('.').ToUpperInvariant() + " file", [ext == "" ? "." : ext]);
+                if (await picker.PickSaveFileAsync() is not { } picked) return;
+                await File.WriteAllBytesAsync(picked.Path, data);
+                Files.MarkFromInternet(picked.Path);
+                StatusText.Text = (saveAs ? "" : $"{a.Name} can run a program, so Mailroom saved it rather than opening it. ") + "Saved to " + picked.Path;
+                return;
+            }
+            var dir = Path.Combine(Paths.Data, "Opened", Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, name);
+            await File.WriteAllBytesAsync(path, data);
+            Files.MarkFromInternet(path);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is HttpRequestException or SignInNeededException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            StatusText.Text = $"Could not {(saveAs ? "save" : "open")} {a.Name}: {ex.Message}";
+        }
+    }
+
+    void ShowPictures_Click(object sender, RoutedEventArgs e) { pics = true; Show(); }
+
+    // Trust or stop trusting the open message's sender: their pictures load, or are blocked again, at once.
+    void Trust_Click(object sender, RoutedEventArgs e)
+    {
+        pics = !store.IsTrusted(senderEmail);
+        store.Trust(senderEmail, pics);
+        Show();
+    }
+
+    void Light_Click(object sender, RoutedEventArgs e) => Show();
+
+    async void AddGoogle_Click(object sender, RoutedEventArgs e)
+    {
+        if (gmail == null)
+        {
+            await new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot, Title = "Google sign-in is not set up yet", CloseButtonText = "OK",
+                Content = "Mailroom needs google-client.json in its data folder before a Google account can sign in. The README says how.",
+            }.ShowAsync();
+            return;
+        }
+        StatusText.Text = "Finish signing in to Google in your browser";
+        try { await gmail.AddAccountAsync(cts.Token); Refresh(); StatusText.Text = "Signed in, loading mail"; }
+        catch (OperationCanceledException) { StatusText.Text = "Google sign-in timed out, try Add account again"; }
+        catch (Exception ex) when (ex is SignInNeededException or HttpRequestException) { StatusText.Text = "Google sign-in failed: " + ex.Message; }
+    }
+
+    // Other mail: address, password and server, checked by signing in before the box closes; a failure keeps what was typed.
+    async void AddImap_Click(object sender, RoutedEventArgs e)
+    {
+        if (imap is not { } i) return; // the demo mailbox signs in to nothing
+        TextBox Field(string header, string hint) => new() { Header = header, PlaceholderText = hint };
+        var email = Field("Email address", "you@example.com");
+        var password = new PasswordBox { Header = "Password" };
+        var server = Field("Mail server", "mail.example.com");
+        var name = Field("Your name", "The name people see on mail you send");
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0x8A, 0x80)) };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "Add other mail (IMAP)", PrimaryButtonText = "Sign in", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel
+            {
+                Spacing = 12, Width = 360,
+                Children =
+                {
+                    email, password, server, name,
+                    new TextBlock { Text = "Mail is read over IMAP (port 993) and sent over SMTP (port 587) on that server, both encrypted.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.8 },
+                    error,
+                },
+            },
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var wait = args.GetDeferral();
+            try
+            {
+                if (email.Text.Trim() == "" || password.Password == "" || server.Text.Trim() == "") throw new SignInNeededException("Fill in the email address, password and mail server.");
+                error.Text = "Signing in";
+                await i.AddAccountAsync(email.Text.Trim(), new(server.Text.Trim(), password.Password, name.Text.Trim()), cts.Token);
+            }
+            catch (Exception ex) when (ex is SignInNeededException or HttpRequestException or OperationCanceledException) { error.Text = ex.Message; args.Cancel = true; }
+            finally { wait.Complete(); }
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) { Refresh(); StatusText.Text = "Signed in, loading mail"; }
+    }
+
+    async void AddAccount_Click(object sender, RoutedEventArgs e)
+    {
+        if (sync == null)
+        {
+            await new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot, Title = "Sign-in is not set up yet", CloseButtonText = "OK",
+                Content = "Mailroom needs its Microsoft app registration before any account can sign in. The README says how.",
+            }.ShowAsync();
+            return;
+        }
+        try { await sync.AddAccountAsync(); Refresh(); }
+        catch (MsalClientException ex) when (ex.ErrorCode == MsalError.AuthenticationCanceledError) { }
+        catch (MsalException ex) { StatusText.Text = "Sign-in failed: " + ex.Message; }
+    }
+}

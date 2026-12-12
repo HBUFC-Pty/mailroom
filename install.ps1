@@ -1,0 +1,23 @@
+# Builds Mailroom and installs it for this Windows user: the app in %LOCALAPPDATA%\Programs\Mailroom, a shortcut on the
+# desktop, and one in the Startup folder so it opens when you sign in to Windows (Task Manager, Startup apps turns that off).
+# Run it again after pulling changes to update. Your mail and sign-ins stay in %LOCALAPPDATA%\Mailroom.
+# Run it from a normal PowerShell window: apps started from inside the Claude desktop app get a private copy of AppData,
+# so an install from there lands where Windows and your shortcuts cannot see it.
+$ErrorActionPreference = 'Stop'
+$dest = Join-Path $env:LOCALAPPDATA 'Programs\Mailroom'
+Get-Process Mailroom -ErrorAction SilentlyContinue | Where-Object Path -like "$dest\*" | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
+# build, not publish: publish leaves out the compiled XAML (.xbf) and Mailroom.pri, and the window then fails to load
+dotnet build (Join-Path $PSScriptRoot 'Mailroom') -c Release -o $dest
+if ($LASTEXITCODE) { throw 'Build failed, nothing installed' }
+$exe = Join-Path $dest 'Mailroom.exe'
+$shell = New-Object -ComObject WScript.Shell
+foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Startup')) {
+    $link = $shell.CreateShortcut((Join-Path $folder 'Mailroom.lnk'))
+    $link.TargetPath = $exe
+    $link.WorkingDirectory = $dest
+    $link.IconLocation = "$exe,0"
+    $link.Description = 'Mailroom mail app'
+    $link.Save()
+}
+Start-Process $exe
+"Installed to $dest, with shortcuts on the desktop and in Startup."
