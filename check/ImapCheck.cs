@@ -87,6 +87,14 @@ static class ImapCheck
             && inbox[1] is { IsRead: false, IsFlagged: true } && inbox[0] is { Sender: "Ünïcode Sender", IsRead: true }, "imap: sender, preview, read and flag");
         Ok(In("Fixtures for May", "Club/Fixtures").Id == "i1/Club%2FFixtures/1", "imap: a subfolder's mail, its name escaped in the id");
 
+        // Fetched ahead: Inbox mail's text is on this PC before it is opened, and stays unread on the server (checked below).
+        // Mail over 2 MB waits to be opened, and other folders are left.
+        await other.Inbox.AppendAsync(Mail("Big <big@club.example>", "Big file", new string('x', 2_100_000)), MessageFlags.None, now.AddHours(-5));
+        await imap.SyncAsync(a);
+        await imap.PrefetchAsync(a);
+        Ok(s.Messages("i1:INBOX").Count == 4 && s.Messages("i1:INBOX").All(m => (s.Body(m.Id) == null) == (m.Subject == "Big file"))
+            && s.Body(In("Fixtures for May", "Club/Fixtures").Id) == null, "imap: inbox text fetched ahead, big mail and other folders left");
+
         // Opening: the body and the files, without marking it read.
         var quote = In("Quote for 40 tops");
         Ok((await imap.BodyAsync(quote.Id)).Contains("Quote attached.") && s.Files(quote.Id)!.Single() is { Name: "Quote.pdf", Type: "application/pdf" } f1 && f1.Size == pdf.Length,
@@ -107,12 +115,13 @@ static class ImapCheck
         Ok(!(await There(other.Inbox, "Quote for 40 tops")).Flags!.Value.HasFlag(MessageFlags.Flagged) && !In("Quote for 40 tops").IsFlagged, "imap: unflag");
         var flagged = (await There(other.Inbox, "Ümlaut subject")).UniqueId;
         var gone = (await There(other.Inbox, "Training moved")).UniqueId;
+        var big = (await There(other.Inbox, "Big file")).UniqueId;
         await other.Inbox.OpenAsync(FolderAccess.ReadWrite);
         await other.Inbox.StoreAsync(flagged, new StoreFlagsRequest(StoreAction.Add, MessageFlags.Flagged));
-        await other.Inbox.StoreAsync(gone, new StoreFlagsRequest(StoreAction.Add, MessageFlags.Deleted));
+        await other.Inbox.StoreAsync([gone, big], new StoreFlagsRequest(StoreAction.Add, MessageFlags.Deleted));
         await other.Inbox.ExpungeAsync();
         await imap.SyncAsync(a);
-        Ok(In("Ümlaut subject").IsFlagged && s.Messages("i1:INBOX").All(m => m.Subject != "Training moved"), "imap: a flag and a delete made elsewhere come in");
+        Ok(In("Ümlaut subject").IsFlagged && s.Messages("i1:INBOX").All(m => m.Subject is not ("Training moved" or "Big file")), "imap: a flag and a delete made elsewhere come in");
 
         // Moves: Archive (made on first use), Deleted Items, and into a folder by its id.
         await imap.ChangeAsync(In("Quote for 40 tops"), null, null, "archive");

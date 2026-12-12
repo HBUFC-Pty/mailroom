@@ -32,6 +32,7 @@ public sealed class ImapSync(Store store, string? dir = null)
     // failures (some allow only a handful a week) would otherwise lock this PC out within minutes of 15 s syncs.
     // ponytail: kept in memory, so a restart tries once more
     readonly HashSet<long> refused = [];
+    readonly HashSet<string> big = []; // mail too big to fetch ahead (PrefetchAsync); ponytail: in memory, so asked again after a restart
     const string Refused = "The server did not accept the address and password. Choose Add account, then Other mail, and sign in again.";
     TaskCompletionSource kick = new();
 
@@ -68,6 +69,7 @@ public sealed class ImapSync(Store store, string? dir = null)
                 try
                 {
                     await SyncAsync(a, ct);
+                    await PrefetchAsync(a);
                     Status?.Invoke($"{a.Email}: up to date at {DateTime.Now:HH:mm:ss}");
                 }
                 catch (SignInNeededException e) { GmailSync.Log($"{a.Email}: {e.Message}"); Status?.Invoke($"{a.Email}: {e.Message}"); }
@@ -140,6 +142,23 @@ public sealed class ImapSync(Store store, string? dir = null)
     // ponytail: the whole message comes down to show it, files included; fetch the text part alone if big files make opening slow
     public async Task<string> BodyAsync(string msgId) =>
         store.Body(msgId) ?? SaveBody(msgId, await With(store.AccountOf(msgId), c => Get(c, msgId)));
+
+    // The text of new Inbox mail, fetched before it is opened so it shows at once: up to 10 a pass. As the whole message comes
+    // down, mail over 2 MB (big files) waits to be opened; it is remembered here so its size is asked once.
+    public async Task PrefetchAsync(Account a)
+    {
+        foreach (var id in store.Unfetched(a.Id).Where(id => !big.Contains(id)).Take(10))
+        {
+            var m = await With(a, async c =>
+            {
+                var f = await Open(c, id);
+                var uid = new UniqueId(Uid(id));
+                var size = (await f.FetchAsync([uid], MessageSummaryItems.Size)).SingleOrDefault()?.Size;
+                return size < 2_000_000 ? await f.GetMessageAsync(uid) : null; // BODY.PEEK: it stays unread
+            });
+            if (m != null) SaveBody(id, m); else big.Add(id);
+        }
+    }
 
     string SaveBody(string msgId, MimeMessage m)
     {
@@ -258,11 +277,15 @@ public sealed class ImapSync(Store store, string? dir = null)
     static async Task<IMailFolder?> Special(ImapClient c, FolderAttributes use) =>
         (await c.GetFoldersAsync(c.PersonalNamespaces[0])).FirstOrDefault(f => f.Attributes.HasFlag(use));
 
-    static async Task<MimeMessage> Get(ImapClient c, string msgId)
+    static async Task<MimeMessage> Get(ImapClient c, string msgId) =>
+        await (await Open(c, msgId)).GetMessageAsync(new UniqueId(Uid(msgId))); // BODY.PEEK: reading never marks it read
+
+    // The folder a message is in, opened read-only (EXAMINE).
+    static async Task<IMailFolder> Open(ImapClient c, string msgId)
     {
         var f = await c.GetFolderAsync(Uri.UnescapeDataString(msgId[(msgId.IndexOf('/') + 1)..msgId.LastIndexOf('/')]));
         await f.OpenAsync(FolderAccess.ReadOnly);
-        return await f.GetMessageAsync(new UniqueId(Uid(msgId))); // BODY.PEEK: reading never marks it read
+        return f;
     }
 
     static string Name(IMailFolder f) =>
