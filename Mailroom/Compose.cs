@@ -33,7 +33,7 @@ public static class Compose
             InReplyTo: o.MessageId, References: $"{o.References} {o.MessageId}".Trim(), ThreadId: o.ThreadId);
     }
 
-    // "a@b.com; Name <c@d.com>, e@f.com": ; or , between addresses. Throws FormatException on one that is not an address.
+    // "a@x.example; Name <b@x.example>, c@x.example": ; or , between addresses. Throws FormatException on one that is not an address.
     public static List<MailAddress> Parse(string field)
     {
         var s = field.Replace(';', ',').Trim().Trim(',');

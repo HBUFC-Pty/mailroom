@@ -51,6 +51,8 @@ Check the window the way a person uses it: real mouse clicks and key presses on 
 .\test\ui-test.ps1
 ```
 
+Every pull request, and every change to main, runs the build, the checks and the click test on GitHub's Windows machines (`.github/workflows/test.yml`), so nobody's own PC is needed for them. When the click test fails there, the run keeps a picture of the screen at each failure.
+
 ### Test server for other mail (IMAP)
 
 The IMAP checks need a mail server of their own, because they empty the mailbox before they start. Never point them at a real one: they refuse any address not ending in `@mailroom.test`. A throwaway Dovecot runs in Docker on a Linux server (below, the one reached as `ssh dev`), in the docker-mailserver image, and is reached over an SSH tunnel. Pick any password and put it where it says `<password>`:
