@@ -147,6 +147,7 @@ function Front {
 function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick) {
     if ($null -eq $el) { throw "Not on screen: $what" }
     $r = $el.Current.BoundingRectangle
+    if ($r.IsEmpty) { throw "Not visible, so not clicked: $what" }
     $p = New-Object Input+POINT
     $p.X = [int]($r.X + [Math]::Min($r.Width / 2, 120)); $p.Y = [int]($r.Y + $r.Height / 2)
     Front

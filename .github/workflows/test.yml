@@ -24,9 +24,27 @@ jobs:
         run: dotnet build Mailroom -nologo
       - name: Store checks
         run: dotnet run --project check
-      - name: This machine's screen
+      # The machine starts at 1024 x 768, where the reading pane is too narrow for the pictures banner's buttons.
+      - name: Screen to 1920 x 1080
         shell: powershell
         run: |
+          Add-Type @"
+          using System.Runtime.InteropServices;
+          public static class Display {
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)] public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+              public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+              public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency, dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight; }
+            [DllImport("user32.dll")] static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll")] static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+            public static int Set(int w, int h) {
+              var dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(dm); EnumDisplaySettings(null, -1, ref dm);
+              dm.dmPelsWidth = w; dm.dmPelsHeight = h; dm.dmFields = 0x80000 | 0x100000; return ChangeDisplaySettings(ref dm, 0);
+            }
+          }
+          "@
+          "ChangeDisplaySettings: $([Display]::Set(1920, 1080)) (0 = done)"
           Add-Type -AssemblyName System.Windows.Forms
           "Screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
           "Interactive: $([Environment]::UserInteractive), session $((Get-Process -Id $PID).SessionId)"
