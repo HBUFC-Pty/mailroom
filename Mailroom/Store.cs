@@ -171,6 +171,8 @@ public sealed class Store
             """, ToMsg, q);
     }
 
+    public Msg? Message(string msgId) => Query($"SELECT {MsgCols} WHERE m.id=$a", ToMsg, msgId).SingleOrDefault();
+
     public string? Body(string msgId) => Query("SELECT body FROM messages WHERE id=$a", r => r.IsDBNull(0) ? null : r.GetString(0), msgId).SingleOrDefault();
 
     public void SaveBody(string msgId, string html) => Exec("UPDATE messages SET body=$a WHERE id=$b", html, msgId);

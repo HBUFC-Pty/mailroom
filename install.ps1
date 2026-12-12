@@ -21,3 +21,7 @@ foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetF
 }
 Start-Process $exe
 "Installed to $dest, with shortcuts on the desktop and in Startup."
+# The connector Claude starts (README: Claude). Unchanged files are not copied again, so a copy Claude has open is left alone;
+# a changed one cannot replace a running copy, so this says so instead of stopping Claude's.
+dotnet build (Join-Path $PSScriptRoot 'connector') -c Release -o $dest
+if ($LASTEXITCODE) { Write-Warning 'The connector for Claude was not updated, most likely because Claude has it open. Close Claude, then run this again.' }
