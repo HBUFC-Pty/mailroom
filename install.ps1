@@ -5,10 +5,16 @@
 # so an install from there lands where Windows and your shortcuts cannot see it.
 $ErrorActionPreference = 'Stop'
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\Mailroom'
-Get-Process Mailroom -ErrorAction SilentlyContinue | Where-Object Path -like "$dest\*" | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
-# build, not publish: publish leaves out the compiled XAML (.xbf) and Mailroom.pri, and the window then fails to load
-dotnet build (Join-Path $PSScriptRoot 'Mailroom') -c Release -o $dest
+$stage = Join-Path $PSScriptRoot 'Mailroom\bin\install'
+# Build while Mailroom keeps running, then close it only for the copy (seconds, not the whole build), so it cannot be
+# reopened halfway and lock the files. build, not publish: publish leaves out the compiled XAML (.xbf) and Mailroom.pri,
+# and the window then fails to load.
+dotnet build (Join-Path $PSScriptRoot 'Mailroom') -c Release -o $stage
 if ($LASTEXITCODE) { throw 'Build failed, nothing installed' }
+Get-Process Mailroom -ErrorAction SilentlyContinue | Where-Object Path -like "$dest\*" | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
+# robocopy copies only the files that changed, prints only errors, and returns 8 or more when a file could not be copied
+robocopy $stage $dest /E /R:3 /W:1 /NFL /NDL /NJH /NJS /NP
+if ($LASTEXITCODE -ge 8) { throw 'Mailroom was not fully updated, most likely because it is open. Close it, then run this again.' }
 $exe = Join-Path $dest 'Mailroom.exe'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Startup')) {

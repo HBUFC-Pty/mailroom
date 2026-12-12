@@ -139,7 +139,7 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `check/` | Runnable checks for the store, `Compose.cs` and the connector, and for `ImapSync.cs` when a test server is given. |
 | `test/imap-test-dovecot.conf` | The throwaway IMAP test server's settings. |
 | `test/ui-test.ps1` | Clicks through the demo window and checks what it shows. |
-| `install.ps1` | Builds the app and the connector into `%LOCALAPPDATA%\Programs\Mailroom` and makes the desktop and Startup shortcuts. |
+| `install.ps1` | Builds the app while the old one keeps running, closes it for a few seconds to copy the new one into `%LOCALAPPDATA%\Programs\Mailroom`, adds the connector there, and makes the desktop and Startup shortcuts. |
 
 Data is in `%LOCALAPPDATA%\Mailroom`: `mail.db` (your mail), `demo.db`, `msal.cache` and `google.tokens` (sign-in tokens, encrypted for your Windows user), `imap.logins` (other mail passwords, encrypted the same way), `google-client.json` (Google sign-in client, see below), `WebView2`, and `Opened` (files you opened from mail, cleared when Mailroom starts).
 
