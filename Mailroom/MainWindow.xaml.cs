@@ -60,13 +60,15 @@ public sealed partial class MainWindow : Window
 
     // Mail HTML is untrusted: scripts are off, and this policy blocks every remote load (tracking pictures included) until Show pictures.
     // Dark: the mail is inverted and pictures inverted back, so mail written for white paper reads on the card (#27272C).
-    // Blocked pictures stay inverted so their alt text reads.
+    // Blocked pictures stay inverted so their alt text reads. The mail goes in #m, where the next one is swapped in (Show).
     static string Page(string html, bool pics, bool light) =>
         $"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{(pics ? " https: http:" : "")}; style-src 'unsafe-inline'; font-src data:\">"
         + "<style>html{background:#fff;color-scheme:light}body{font-family:'Segoe UI',sans-serif;font-size:14px;margin:12px;color:#1b1b1b;overflow-wrap:anywhere}"
         + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}"
-            + $"#dark,#dark :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
-        + "</style>" + (light ? "" : "<div id=dark>") + (html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>");
+            + $"#m,#m :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
+        + "</style><div id=m>" + Fit(html) + "</div>";
+
+    static string Fit(string html) => html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>";
 
     static readonly Regex RemotePic = new("""<img[^>]+src\s*=\s*["']?https?:""", RegexOptions.IgnoreCase);
 
@@ -82,6 +84,9 @@ public sealed partial class MainWindow : Window
     string html = "", senderEmail = ""; // the open message, and its From address ("" when not known)
     readonly HashSet<long> openHidden = []; // accounts whose [hidden] group is open; all start closed
     bool refreshing, pics, auto;
+    (bool, bool)? pageLook; // pictures and white of the page in the reading pane
+    bool pageLoading = true; // until a page has loaded, mail cannot be swapped into it
+    ulong? pageNav; // the reading pane's page now loading, once WebView2 has given it a number
     int openIndex;
     ObservableCollection<MsgItem> shown = [];
     Msg? Picked => (MsgList.SelectedItem as MsgItem)?.M; // the message selected in the list
@@ -140,7 +145,20 @@ public sealed partial class MainWindow : Window
 
         await Body.EnsureCoreWebView2Async();
         Body.CoreWebView2.Settings.IsScriptEnabled = false;
-        Body.CoreWebView2.NavigationStarting += (_, e) => { if (!e.Uri.StartsWith("data:")) { e.Cancel = true; OpenOutside(e.Uri); } };
+        // Links open in the browser, only when clicked: a mail's own redirect (meta refresh) is stopped, not followed.
+        Body.CoreWebView2.NavigationStarting += (_, e) =>
+        {
+            if (e.Uri.StartsWith("data:")) pageNav = e.NavigationId;
+            else { e.Cancel = true; if (e.IsUserInitiated) OpenOutside(e.Uri); }
+        };
+        // Only the newest page counts (one cut short by the next reports too). If it failed, the next mail loads a page afresh.
+        Body.CoreWebView2.NavigationCompleted += (_, e) =>
+        {
+            if (e.NavigationId != pageNav) return;
+            pageNav = null;
+            pageLoading = false;
+            if (!e.IsSuccess) pageLook = null;
+        };
         Body.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; OpenOutside(e.Uri); };
         Show();
 
@@ -490,7 +508,17 @@ public sealed partial class MainWindow : Window
         ShowPicsButton.Visibility = trusted ? Visibility.Collapsed : Visibility.Visible;
         TrustButton.Content = trusted ? "Stop trusting" : "Always show from this sender";
         TrustButton.Visibility = senderEmail != "" ? Visibility.Visible : Visibility.Collapsed;
-        Body.CoreWebView2.NavigateToString(Page(html, pics, LightToggle.IsChecked == true));
+        // The next mail is swapped into the page already showing, which is about 150 ms quicker than loading a new page.
+        // A new page only when pictures or white change (the picture rule is fixed when a page loads), or the last one is still loading.
+        var look = (pics, light: LightToggle.IsChecked == true);
+        if (pageLoading || look != pageLook)
+        {
+            pageLook = look;
+            pageLoading = true;
+            pageNav = null; // an older page finishing now must not count
+            Body.CoreWebView2.NavigateToString(Page(html, look.pics, look.light));
+        }
+        else _ = Body.CoreWebView2.ExecuteScriptAsync($"document.getElementById('m').innerHTML={JsonSerializer.Serialize(Fit(html))};scrollTo(0,0)");
     }
 
     // The open message's files, one button each: click opens, right-click (or the menu key) also offers Save as.
