@@ -104,6 +104,7 @@ public sealed class GmailSync
                 try
                 {
                     await SyncAsync(a, ct);
+                    await PrefetchAsync(a);
                     Status?.Invoke($"{a.Email}: up to date at {DateTime.Now:HH:mm:ss}");
                 }
                 catch (SignInNeededException e) { Log($"{a.Email}: {e.Message}"); Status?.Invoke($"{a.Email}: sign in again (Add account)"); }
@@ -206,6 +207,15 @@ public sealed class GmailSync
             catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { got[i] = (ids[i], [], null); } // deleted for good
         });
         if (store.SaveCopies(a.Id, got) > 0) Changed?.Invoke();
+    }
+
+    // The text of new Inbox mail, fetched before it is opened so it shows at once: up to 10 a pass, one at a time.
+    // ponytail: opening one that is being fetched here fetches it twice; share the download if that ever shows
+    async Task PrefetchAsync(Account a)
+    {
+        foreach (var id in store.Unfetched(a.Id).Take(10))
+            try { await BodyAsync(id); }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { } // deleted meanwhile: the next sync drops it
     }
 
     public async Task<string> BodyAsync(string msgId)

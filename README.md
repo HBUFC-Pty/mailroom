@@ -115,6 +115,8 @@ Data is in `%LOCALAPPDATA%\Mailroom`: `mail.db` (your mail), `demo.db`, `msal.ca
 
 Files on mail are listed on this PC; their contents are downloaded from Gmail or the mail server each time you open or save one. Opening one writes it to `Opened` and hands it to its usual app. A file that can run a program (.exe, .js, .bat, .lnk and the like) is only ever saved, never opened. Every file Mailroom writes is marked as from the internet, as a browser download is, so Office opens it in Protected View and Windows warns before running it. Gmail sends up to 25 MB of files.
 
+After each sync, the text of new Inbox mail (the newest 50 messages, up to 10 a pass) is downloaded before you open it, so it shows at once and reads offline. It stays unread. Over IMAP, mail over 2 MB waits until you open it.
+
 Mail bodies are shown with scripts off and every remote load blocked, so tracking pictures never fire. Show pictures loads them for one message. Always show from this sender trusts that From address on this PC, for every account, and Stop trusting undoes it. A forger can copy a From address, so trust only ever decides whether pictures load.
 
 Right-click a folder and choose Hide folder to move it into the [hidden] group at the bottom of its account, closed until you pick it. Only Mailroom changes: Gmail keeps the label where it was. Right-click a hidden folder and choose Show folder to put it back. Inbox can't be hidden.

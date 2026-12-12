@@ -73,6 +73,8 @@ Ok(s.Messages("g2:INBOX").Single(m => m.Id == "g2:INBOX/m3").SenderEmail == "coa
 s.SaveCopies(2, [("m4", ["g2:INBOX", "g2:Label_1"], G("Old mail", true))]);
 s.SetSenderEmail("g2:Label_1/m4", "old@club.example");
 Ok(s.Messages("g2:INBOX").Single(m => m.Id == "g2:INBOX/m4").SenderEmail == "old@club.example", "address looked up later lands on every copy");
+s.SaveBody("g2:INBOX/m3", "<p>x</p>");
+Ok(s.Unfetched(2).Order().SequenceEqual(["g2:INBOX/m2", "g2:INBOX/m4"]), "fetch ahead: inbox mail whose text is not stored, label copies left");
 s.Trust("Coach@Club.example", true);
 Ok(s.IsTrusted("coach@club.example") && !s.IsTrusted("other@club.example") && !s.IsTrusted(""), "trusted by address, any case");
 s.Trust("coach@club.example", false);

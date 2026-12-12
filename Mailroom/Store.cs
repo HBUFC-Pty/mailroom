@@ -175,6 +175,13 @@ public sealed class Store
 
     public void SaveBody(string msgId, string html) => Exec("UPDATE messages SET body=$a WHERE id=$b", html, msgId);
 
+    // An account's newest Inbox mail whose text is not on this PC yet, newest first, for sync to fetch before it is opened.
+    // ponytail: the newest 50 only; older mail is fetched when opened, as before
+    public List<string> Unfetched(long accountId) => Query("""
+        SELECT id FROM (SELECT m.id, m.body IS NULL AS missing FROM messages m JOIN folders f ON f.id = m.folder_id
+            WHERE f.account_id=$a AND f.name='Inbox' ORDER BY m.received DESC LIMIT 50) WHERE missing
+        """, r => r.GetString(0), accountId);
+
     // Applies one page of a Graph mailFolders/{id}/messages/delta response. Returns how many rows changed.
     public int ApplyDelta(string folderId, JsonElement page)
     {
