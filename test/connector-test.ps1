@@ -60,7 +60,7 @@ try {
     $subject = 'Connector test ' + (Get-Date -Format 'HHmmss')
     $sent = Ask $c 'tools/call' @{ name = 'send_mail'; arguments = @{ to = 'ana@club.example'; subject = $subject; text = 'From test/connector-test.ps1.' } }
     $box = Ask $c 'tools/call' @{ name = 'list_mail'; arguments = @{ folder = 'sentitems'; limit = 5 } }
-    Check 'open: send_mail sends (the demo files it in Sent Items)' ($sent.result.content[0].text -like 'Sent to*' -and $box.result.content[0].text -like "*$subject*") (Seen $sent)
+    Check 'open: send_mail sends (the demo files it in Sent Items, named by who it went to)' ($sent.result.content[0].text -like 'Sent to*' -and $box.result.content[0].text -like "*To: ana@club.example | $subject*") "$(Seen $sent) $(Seen $box)"
     $c.StandardInput.Close()
     Check 'ends when Claude does' ($c.WaitForExit(5000))
 

@@ -506,8 +506,8 @@ public sealed partial class MainWindow : Window
         LightToggle.IsChecked = false;
         var account = store.AccountOf(m.Id);
         ReadSubject.Text = m.Subject;
-        ReadFrom.Text = m.Sender;
-        ReadInitial.Text = m.Sender.FirstOrDefault(char.IsLetterOrDigit).ToString().ToUpperInvariant().Trim('\0');
+        ReadFrom.Text = m.Who;
+        ReadInitial.Text = (m.Who == m.Sender ? m.Sender : m.To).FirstOrDefault(char.IsLetterOrDigit).ToString().ToUpperInvariant().Trim('\0');
         ReadIn.Text = "In " + account.Email;
         ReadDate.Text = m.Received.LocalDateTime.ToString("ddd d MMM, HH:mm");
         html = store.Body(m.Id) ?? WebUtility.HtmlEncode(m.Preview);

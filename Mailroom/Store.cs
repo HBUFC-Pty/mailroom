@@ -6,12 +6,16 @@ namespace Mailroom;
 
 public record Account(long Id, string Email, string HomeId, bool Collapsed = false);
 public record Folder(string Id, long AccountId, string Name, int Unread, bool Hidden = false);
-// Sender is the name shown; SenderEmail the From address ("" for mail stored before addresses were kept).
+// Sender is the name shown; SenderEmail the From address ("" for mail stored before addresses were kept). To: the names it
+// went to, "" when not known. Outgoing: it is in Sent Items or Drafts.
 public record Msg(string Id, string Sender, string Subject, string Preview, DateTimeOffset Received, bool IsRead, long AccountId = 0, bool IsFlagged = false, string FolderId = "",
-    string SenderEmail = "")
+    string SenderEmail = "", string To = "", bool Outgoing = false)
 {
+    // Who a row names: for sent mail and drafts who it went to, as Outlook does; for the rest who sent it.
+    public string Who => Outgoing && To != "" ? "To: " + To : Sender;
+
     // What a screen reader says for a row in the list.
-    public override string ToString() => $"{Sender}, {Subject}, {(IsRead ? "read" : "unread")}{(IsFlagged ? ", flagged" : "")}";
+    public override string ToString() => $"{Who}, {Subject}, {(IsRead ? "read" : "unread")}{(IsFlagged ? ", flagged" : "")}";
 }
 
 public static class Rows
@@ -68,6 +72,15 @@ public sealed class Store
         // ponytail: added columns stand in for schema versions; a version table when a change is more than a new column
         AddColumn("accounts", "cursor", "TEXT");
         AddColumn("accounts", "collapsed", "INTEGER NOT NULL DEFAULT 0");
+        if (AddColumn("messages", "recipients", "TEXT"))
+            // Sent mail and drafts stored before recipients were kept: load those folders again, so they say who mail went to.
+            // Only this PC's copy goes: sync never deletes on the server. A Gmail account goes back to filling ("fill:<history
+            // id>"), where only these folders are not marked filled, and then carries on from the same history id.
+            Exec("""
+                DELETE FROM messages WHERE folder_id IN (SELECT id FROM folders WHERE name IN ('Sent Items', 'Drafts'));
+                UPDATE folders SET delta = NULL WHERE name IN ('Sent Items', 'Drafts');
+                UPDATE accounts SET cursor = 'fill:' || cursor WHERE cursor GLOB '[0-9]*';
+                """);
         if (AddColumn("messages", "flagged", "INTEGER NOT NULL DEFAULT 0"))
             // Starred Gmail mail stored before this column: every copy of a message that has a Starred copy.
             Exec("UPDATE messages SET flagged = 1 WHERE substr(id, instr(id, '/') + 1) IN (SELECT substr(id, instr(id, '/') + 1) FROM messages WHERE folder_id GLOB 'g[0-9]*:STARRED')");
@@ -155,7 +168,7 @@ public sealed class Store
 
     public void SetDelta(string folderId, string? delta) => Exec("UPDATE folders SET delta=$a WHERE id=$b", delta, folderId);
 
-    const string MsgCols = "m.id, m.sender, m.subject, m.preview, m.received, m.is_read, f.account_id, m.flagged, m.folder_id, m.sender_email FROM messages m JOIN folders f ON f.id = m.folder_id";
+    const string MsgCols = "m.id, m.sender, m.subject, m.preview, m.received, m.is_read, f.account_id, m.flagged, m.folder_id, m.sender_email, m.recipients, f.name IN ('Sent Items', 'Drafts') FROM messages m JOIN folders f ON f.id = m.folder_id";
 
     // ponytail: first 2000 rows, add incremental loading when a folder view needs more
     public List<Msg> Messages(string folderId) =>
@@ -202,14 +215,17 @@ public sealed class Store
                 n += Cmd(c, tx, "DELETE FROM messages WHERE id=$a AND folder_id=$b", id, folderId).ExecuteNonQuery();
             else
                 n += Cmd(c, tx, """
-                    INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, flagged, sender_email) VALUES($a, $b, $c, $d, $e, $f, coalesce($g, 0), coalesce($h, 0), $i)
+                    INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, flagged, sender_email, recipients) VALUES($a, $b, $c, $d, $e, $f, coalesce($g, 0), coalesce($h, 0), $i, $j)
                     ON CONFLICT(id) DO UPDATE SET folder_id=$b, sender=coalesce($c, sender), subject=coalesce($d, subject),
                         preview=coalesce($e, preview), received=coalesce($f, received), is_read=coalesce($g, is_read), flagged=coalesce($h, flagged),
-                        sender_email=coalesce($i, sender_email)
+                        sender_email=coalesce($i, sender_email), recipients=coalesce($j, recipients)
                     """, id, folderId, Sender(m), Str(m, "subject"), Str(m, "bodyPreview"), Str(m, "receivedDateTime"),
                     m.TryGetProperty("isRead", out var r) ? (r.GetBoolean() ? 1 : 0) : null,
                     m.TryGetProperty("flag", out var fl) && fl.ValueKind == JsonValueKind.Object && Str(fl, "flagStatus") is { } fs ? (fs == "flagged" ? 1 : 0) : null,
-                    m.TryGetProperty("from", out var fr) && fr.ValueKind == JsonValueKind.Object && fr.TryGetProperty("emailAddress", out var fa) ? Str(fa, "address") : null).ExecuteNonQuery();
+                    m.TryGetProperty("from", out var fr) && fr.ValueKind == JsonValueKind.Object && fr.TryGetProperty("emailAddress", out var fa) ? Str(fa, "address") : null,
+                    m.TryGetProperty("toRecipients", out var to) && to.ValueKind == JsonValueKind.Array
+                        ? string.Join(", ", to.EnumerateArray().Select(x => x.TryGetProperty("emailAddress", out var xa) ? Name(xa) : null).Where(x => !string.IsNullOrEmpty(x)))
+                        : null).ExecuteNonQuery();
         }
         if (page.TryGetProperty("@odata.deltaLink", out var link))
             Cmd(c, tx, "UPDATE folders SET delta=$a WHERE id=$b", link.GetString(), folderId).ExecuteNonQuery();
@@ -241,11 +257,12 @@ public sealed class Store
             var body = Cmd(c, tx, $"SELECT body FROM messages WHERE {Mine} AND body IS NOT NULL LIMIT 1", accountId, key).ExecuteScalar();
             var from = m?.SenderEmail is { Length: > 0 } e ? e : Cmd(c, tx, $"SELECT sender_email FROM messages WHERE {Mine} AND sender_email != '' LIMIT 1", accountId, key).ExecuteScalar();
             var files = Cmd(c, tx, $"SELECT files FROM messages WHERE {Mine} AND files IS NOT NULL LIMIT 1", accountId, key).ExecuteScalar();
+            var to = m?.To is { Length: > 0 } t ? t : Cmd(c, tx, $"SELECT recipients FROM messages WHERE {Mine} AND recipients != '' LIMIT 1", accountId, key).ExecuteScalar();
             n += Cmd(c, tx, $"DELETE FROM messages WHERE {Mine}", accountId, key).ExecuteNonQuery();
             if (m == null) continue;
             foreach (var f in folderIds.Where(folders.Contains))
-                n += Cmd(c, tx, "INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, body, flagged, sender_email, files) VALUES($a, $b, $c, $d, $e, $f, $g, $h, $i, $j, $k)",
-                    f + "/" + key, f, m.Sender, m.Subject, m.Preview, m.Received.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"), m.IsRead ? 1 : 0, body, m.IsFlagged ? 1 : 0, from, files).ExecuteNonQuery();
+                n += Cmd(c, tx, "INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, body, flagged, sender_email, files, recipients) VALUES($a, $b, $c, $d, $e, $f, $g, $h, $i, $j, $k, $l)",
+                    f + "/" + key, f, m.Sender, m.Subject, m.Preview, m.Received.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"), m.IsRead ? 1 : 0, body, m.IsFlagged ? 1 : 0, from, files, to).ExecuteNonQuery();
         }
         tx.Commit();
         return n;
@@ -308,28 +325,32 @@ public sealed class Store
     {
         var id = $"sent{DateTime.UtcNow.Ticks}";
         var preview = string.Join(' ', d.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        ApplyOne("sentitems", DemoMsg(id, d.To, d.Subject == "" ? "(no subject)" : d.Subject, preview[..Math.Min(preview.Length, 255)], DateTimeOffset.UtcNow, true));
+        ApplyOne("sentitems", DemoMsg(id, "demo@example.com", d.Subject == "" ? "(no subject)" : d.Subject, preview[..Math.Min(preview.Length, 255)], DateTimeOffset.UtcNow, true,
+            d.To.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
         SaveBody(id, d.Html);
         SaveFiles(id, (d.Files ?? []).Select((f, i) => f with { Id = $"{i + 1}" }));
     }
 
-    static string DemoMsg(string id, string from, string subject, string preview, DateTimeOffset received, bool read) =>
+    static string DemoMsg(string id, string from, string subject, string preview, DateTimeOffset received, bool read, string[]? to = null) =>
         JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["id"] = id, ["subject"] = subject, ["bodyPreview"] = preview, ["isRead"] = read,
             ["receivedDateTime"] = received.ToString("yyyy-MM-ddTHH:mm:ssZ"),
             ["from"] = new { emailAddress = new { name = from, address = "sender@example.com" } },
+            ["toRecipients"] = (to ?? []).Select(a => new { emailAddress = new { name = "", address = a } }),
         });
 
     static string? Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    // An address in Graph's shape: its name, or the address when it has none.
+    static string? Name(JsonElement a) => Str(a, "name") is { Length: > 0 } name ? name : Str(a, "address");
+
     static string? Sender(JsonElement m) =>
-        m.TryGetProperty("from", out var f) && f.ValueKind == JsonValueKind.Object && f.TryGetProperty("emailAddress", out var a)
-            ? (Str(a, "name") is { Length: > 0 } name ? name : Str(a, "address")) : null;
+        m.TryGetProperty("from", out var f) && f.ValueKind == JsonValueKind.Object && f.TryGetProperty("emailAddress", out var a) ? Name(a) : null;
 
     static Msg ToMsg(SqliteDataReader r) => new(r.GetString(0), r.IsDBNull(1) ? "" : r.GetString(1), r.IsDBNull(2) ? "(no subject)" : r.GetString(2),
         r.IsDBNull(3) ? "" : r.GetString(3), r.IsDBNull(4) ? default : DateTimeOffset.Parse(r.GetString(4)), r.GetInt64(5) != 0, r.GetInt64(6),
-        r.GetInt64(7) != 0, r.GetString(8), r.IsDBNull(9) ? "" : r.GetString(9));
+        r.GetInt64(7) != 0, r.GetString(8), r.IsDBNull(9) ? "" : r.GetString(9), r.IsDBNull(10) ? "" : r.GetString(10), r.GetInt64(11) != 0);
 
     SqliteConnection Open() { var c = new SqliteConnection(cs); c.Open(); return c; }
 

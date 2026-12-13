@@ -181,7 +181,7 @@ public sealed class Connector(Store store, string downloads, Connector.Host host
     {
         var accounts = store.Accounts().ToDictionary(x => x.Id, x => x.Email);
         var lines = mail.Select(m => $"[{m.Id}] {m.Received.LocalDateTime:ddd d MMM yyyy HH:mm} | {(m.IsRead ? "" : "unread | ")}{(m.IsFlagged ? "flagged | " : "")}"
-            + $"From: {Who(m)} | {m.Subject} | in {accounts.GetValueOrDefault(m.AccountId)}\n    {(m.Preview.Length > 200 ? m.Preview[..200] + "..." : m.Preview)}").ToList();
+            + $"{(m.Who == m.Sender ? "From: " + Who(m) : m.Who)} | {m.Subject} | in {accounts.GetValueOrDefault(m.AccountId)}\n    {(m.Preview.Length > 200 ? m.Preview[..200] + "..." : m.Preview)}").ToList();
         return lines.Count == 0 ? "No mail." : string.Join("\n", lines);
     }
 
@@ -194,7 +194,7 @@ public sealed class Connector(Store store, string downloads, Connector.Host host
         var folder = store.Folders(account.Id).FirstOrDefault(f => f.Id == m.FolderId)?.Name ?? m.FolderId;
         var body = Text(html);
         if (body.Length > 50_000) body = body[..50_000] + "\n[The rest is cut: it is longer than the connector returns.]";
-        return $"From: {Who(m)}\nSubject: {m.Subject}\nReceived: {m.Received.LocalDateTime:dddd d MMMM yyyy HH:mm}\nIn: {account.Email}, {folder}\n"
+        return $"From: {Who(m)}\n{(m.To != "" ? $"To: {m.To}\n" : "")}Subject: {m.Subject}\nReceived: {m.Received.LocalDateTime:dddd d MMMM yyyy HH:mm}\nIn: {account.Email}, {folder}\n"
             + $"{(m.IsRead ? "Read" : "Unread")}{(m.IsFlagged ? ", flagged" : "")}\n"
             + (files.Count > 0 ? "Files: " + string.Join("; ", files.Select(f => f.ToString())) + "\n" : "") + "\n" + body;
     }

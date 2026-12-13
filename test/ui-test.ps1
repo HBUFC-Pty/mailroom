@@ -330,7 +330,7 @@ $tests = [ordered]@{
         Check 'Send closes the compose window' (Shut) ''
         Main
         Click (Folder 'Sent Items') 'Sent Items'
-        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
 
         Click (Folder 'Archive') 'Archive folder'
         Click (Row $pitch) 'a message to answer'
