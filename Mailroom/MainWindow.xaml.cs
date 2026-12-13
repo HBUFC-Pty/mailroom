@@ -16,7 +16,7 @@ using Windows.UI.Text;
 
 namespace Mailroom;
 
-public sealed record FolderRow(string? Id, string Name, string Count, Thickness Pad, bool Header = false, string Kind = "", Brush? Dot = null, string? Title = null,
+public sealed record FolderRow(string? Id, string Name, string Count, Thickness Pad, bool Header = false, string Kind = "", Brush? Dot = null,
     long Account = 0, bool Hidden = false, string? Speak = null)
 {
     public override string ToString() => Speak ?? Name + (Kind != "" ? ", " + Kind : "") + (Count != "" ? $", {Count} unread" : ""); // what a screen reader says
@@ -69,16 +69,17 @@ public sealed partial class MainWindow : Window
     const string All = "*all";
 
     // Mail HTML is untrusted: scripts are off, and this policy blocks every remote load (tracking pictures included) until Show pictures.
-    // Dark: the mail is inverted and pictures inverted back, so mail written for white paper reads on the card (#27272C).
-    // Blocked pictures stay inverted so their alt text reads. The mail goes in #m, where the next one is swapped in (Show).
+    // Dark: mail with a dark design of its own shows in it ("own", MailLook); other mail is inverted ("inv") and pictures inverted back, so
+    // mail written for white paper reads on the card (#27272C). Blocked pictures stay inverted so their alt text reads.
+    // The mail goes in #m, where the next one is swapped in with its class (Show). The page has no doctype (quirks mode), where a
+    // table does not take its parent's text colour; senders design for mail apps where it does, so it does here too (:where adds no weight).
     static string Page(string html, bool pics, bool light) =>
         $"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{(pics ? " https: http:" : "")}; style-src 'unsafe-inline'; font-src data:\">"
         + "<style>html{background:#fff;color-scheme:light}body{font-family:'Segoe UI',sans-serif;font-size:14px;margin:12px;color:#1b1b1b;overflow-wrap:anywhere}"
-        + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}"
-            + $"#m,#m :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
-        + "</style><div id=m>" + Fit(html) + "</div>";
-
-    static string Fit(string html) => html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>";
+        + ":where(#m) table{color:inherit}"
+        + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}#m.own{color:#e6e6e6;color-scheme:dark}"
+            + $"#m.inv,#m.inv :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
+        + $"</style><div id=m class=\"{MailLook.Class(html, light)}\">" + MailLook.Fit(html, light) + "</div>";
 
     static readonly Regex RemotePic = new("""<img[^>]+src\s*=\s*["']?https?:""", RegexOptions.IgnoreCase);
 
@@ -107,6 +108,10 @@ public sealed partial class MainWindow : Window
     HashSet<string> seen = []; // Inbox messages that were there when Mailroom was last in front
     // Changes on their way to the server, shown in the list until the server's answer is stored. null = gone from this view.
     readonly Dictionary<string, Func<Msg, Msg?>> pending = [];
+    bool unreadFirst; // the list's order: unread mail on top (Unread), or newest first
+    readonly HashSet<string> onTop = []; // Unread: mail unread at some point in this view, kept on top so a mail does not drop away as you read it
+    string? upToDate; DateTime upAt; // the last "up to date at" news in the status bar, and when it came
+    Microsoft.UI.Dispatching.DispatcherQueueTimer? ticker; // counts that news's "(x seconds ago)" up
 
     public MainWindow(Store store, bool demo)
     {
@@ -114,6 +119,8 @@ public sealed partial class MainWindow : Window
         this.demo = demo;
         InitializeComponent();
         FolderList.ItemsSource = folderRows;
+        unreadFirst = store.Pref("order") == "unread";
+        OrderLook();
         Title = "Mailroom";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Mailroom.ico"));
         // Clicking the message that is already open (opened at start, or after a delete) marks it read too.
@@ -193,18 +200,19 @@ public sealed partial class MainWindow : Window
             return;
         }
         StatusText.Text = store.Accounts().Count == 0 ? "Add an account to start" : "Checking for new mail";
+        Ticker();
         gmail = GmailSync.TryCreate(store);
         if (gmail != null)
         {
             gmail.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
-            gmail.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+            gmail.Status += s => DispatcherQueue.TryEnqueue(() => SyncStatus(s));
             _ = gmail.RunAsync(cts.Token);
         }
         StartImap(null);
         if (GraphSync.ClientId == "") return;
         sync = await GraphSync.CreateAsync(store);
         sync.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
-        sync.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+        sync.Status += s => DispatcherQueue.TryEnqueue(() => SyncStatus(s));
         _ = sync.RunAsync(cts.Token);
     }
 
@@ -212,8 +220,33 @@ public sealed partial class MainWindow : Window
     {
         imap = new ImapSync(store, dir);
         imap.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
-        imap.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+        imap.Status += s => DispatcherQueue.TryEnqueue(() => SyncStatus(s));
         _ = imap.RunAsync(cts.Token);
+    }
+
+    // A sync's news in the status bar. "Up to date at 21:18:07" also says how long ago, counted up each second (Ticker)
+    // until other news takes its place.
+    void SyncStatus(string s)
+    {
+        upToDate = s.Contains(": up to date at ") ? s : null;
+        upAt = DateTime.Now;
+        StatusText.Text = s + Ago();
+    }
+
+    string Ago()
+    {
+        if (upToDate == null) return "";
+        var n = (int)(DateTime.Now - upAt).TotalSeconds;
+        return n < 60 ? $" ({n} second{(n == 1 ? "" : "s")} ago)" : $" ({n / 60} minute{(n / 60 == 1 ? "" : "s")} ago)";
+    }
+
+    // Kept in a field: a timer that only a local holds can be collected, and then it stops (the count stood still without this).
+    void Ticker()
+    {
+        ticker = DispatcherQueue.CreateTimer();
+        ticker.Interval = TimeSpan.FromSeconds(1);
+        ticker.Tick += (_, _) => { if (upToDate != null && StatusText.Text.StartsWith(upToDate)) StatusText.Text = upToDate + Ago(); };
+        ticker.Start();
     }
 
     static void OpenOutside(string uri)
@@ -236,7 +269,8 @@ public sealed partial class MainWindow : Window
             rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, kind + (a.Collapsed ? " ▸" : " ▾"), Ui.Dot(a.Id), Account: a.Id, Hidden: a.Collapsed,
                 Speak: $"{a.Email}, {kind}{(a.Collapsed ? ", collapsed" : "")}"));
             if (a.Collapsed) continue;
-            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
+            // No count on Sent Items, as in Outlook: mail there is yours, and one sent to yourself is unread, which looked like mail not sent.
+            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Name == "Sent Items" ? 0 : f.Unread), new(pad, 0, 0, 0), Account: a.Id, Hidden: f.Hidden);
             rows.AddRange(folders.Where(f => !f.Hidden).Select(f => Row(f, 16)));
             // Hidden folders: one closed [hidden] row at the bottom; picking it opens or closes the group.
             var hidden = folders.Where(f => f.Hidden).ToList();
@@ -290,7 +324,13 @@ public sealed partial class MainWindow : Window
         var view = q != "" ? "?" + q : folderId;
         var items = (q != "" ? store.Search(q) : folderId == All ? store.Inbox() : folderId != null ? store.Messages(folderId) : [])
             .Select(m => pending.TryGetValue(m.Id, out var change) ? change(m) : m).OfType<Msg>().ToList();
-        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderItem { R: var r } ? r.Title ?? r.Name : "";
+        if (view != shownView) onTop.Clear();
+        if (unreadFirst)
+        {
+            onTop.UnionWith(items.Where(m => !m.IsRead).Select(m => m.Id));
+            items = items.OrderBy(m => !onTop.Contains(m.Id)).ToList(); // a stable sort: each part stays newest first
+        }
+        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderItem { R: var r } ? r.Name : "";
         auto = true;
         // Another folder or search starts a fresh list at the top; the same one is updated row by row, so it keeps its scroll position.
         var rows = items.Select(m => new MsgItem(m)).ToList();
@@ -302,6 +342,26 @@ public sealed partial class MainWindow : Window
         auto = false;
         if (shown.Count == 0) { readId = null; html = ""; ReadSubject.Text = ""; Show(); }
         Buttons();
+    }
+
+    void Order_Click(object sender, RoutedEventArgs e)
+    {
+        unreadFirst = ReferenceEquals(sender, UnreadButton);
+        store.SetPref("order", unreadFirst ? "unread" : "newest");
+        OrderLook();
+        shownView = null; // sorted afresh, from the top
+        ShowList();
+    }
+
+    // The chosen order in white, the other grey; a screen reader hears which is chosen.
+    void OrderLook()
+    {
+        foreach (var (b, name, on) in new[] { (NewestButton, "Newest first", !unreadFirst), (UnreadButton, "Unread first", unreadFirst) })
+        {
+            b.Foreground = new SolidColorBrush(on ? Colors.White : ColorHelper.FromArgb(255, 0x9D, 0x9D, 0x9D));
+            b.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            AutomationProperties.SetName(b, name + (on ? ", chosen" : ""));
+        }
     }
 
     void Buttons()
@@ -652,7 +712,8 @@ public sealed partial class MainWindow : Window
             pageNav = null; // an older page finishing now must not count
             Body.CoreWebView2.NavigateToString(Page(html, look.pics, look.light));
         }
-        else _ = Body.CoreWebView2.ExecuteScriptAsync($"document.getElementById('m').innerHTML={JsonSerializer.Serialize(Fit(html))};scrollTo(0,0)");
+        else _ = Body.CoreWebView2.ExecuteScriptAsync($"var m=document.getElementById('m');m.className={JsonSerializer.Serialize(MailLook.Class(html, look.light))};"
+            + $"m.innerHTML={JsonSerializer.Serialize(MailLook.Fit(html, look.light))};scrollTo(0,0)");
     }
 
     // The open message's files, one button each: click opens, right-click (or the menu key) also offers Save as.

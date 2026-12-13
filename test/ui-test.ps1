@@ -3,7 +3,7 @@ Clicks through Mailroom's demo mailbox the way a person does, with real mouse cl
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending, answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
-a sender, leaving a mailing list with Unsubscribe, attachments (saved through the Windows save box, attached through the open box, forwarded), the
+a sender, leaving a mailing list with Unsubscribe, putting unread mail first, attachments (saved through the Windows save box, attached through the open box, forwarded), the
 calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
 times: with changes
@@ -306,6 +306,16 @@ $tests = [ordered]@{
 
         Click (Named 'Mark read or unread') 'Mark read or unread'
         Check 'Mark unread makes it unread' (Unread (Open)) (Open)
+
+        # The list's order: Unread puts unread mail on top (each part newest first), Newest first puts it back.
+        Click (Named 'Unread first') 'Unread'
+        $order = @(Rows | ForEach-Object { $_.Current.Name })
+        Check 'Unread puts unread mail on top' ($order[0] -like "*$agenda*" -and $order[1] -like "*$quote*" -and $order[2] -like "*$booking*") ($order -join ' | ')
+        Click (Named 'Newest first') 'Newest first'
+        $order = @(Rows | ForEach-Object { $_.Current.Name })
+        Check 'Newest first puts it back' ($order[1] -like "*$booking*" -and $order[2] -like "*$quote*") ($order -join ' | ')
+        Check 'the open message stays open as the order changes' (Steady $quote) (Open)
+
         Click (Row $quote) 'the open message'
         Check 'clicking the open unread message marks it read' (-not (Unread (Open))) (Open)
 
@@ -323,6 +333,8 @@ $tests = [ordered]@{
 
         Click (Folder 'Archive') 'Archive folder'
         Check 'Archive folder holds the archived and moved mail' ($null -ne (Row $pitch) -and $null -ne (Row $news)) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        $title = $win.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'ListTitle'))).Current.Name
+        Check 'the list is titled with the folder name alone' ($title -eq 'Archive') $title
 
         # Unsubscribing: the newsletter's list is left by email, which the demo files in Sent Items (checked there below).
         Click (Row $pitch) $pitch

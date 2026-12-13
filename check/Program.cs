@@ -35,6 +35,9 @@ var d2 = s.Messages("inbox").Single(m => m.Id == "demo2");
 Ok(d2.IsRead && d2.IsFlagged && d2.FolderId == "inbox" && d2.Subject == "Your booking is confirmed", "read and flag from a change answer");
 s.ApplyOne("deleteditems", """{"id":"demo2","flag":null}""");
 Ok(s.Messages("deleteditems").Single().IsFlagged && s.Messages("inbox").All(m => m.Id != "demo2"), "delete moves it, flag kept");
+var noPref = s.Pref("order");
+s.SetPref("order", "unread"); s.SetPref("order", "newest");
+Ok(noPref == null && s.Pref("order") == "newest", "a choice is kept, the last one wins");
 
 s.SaveFolders(1, [("inbox", "Inbox")]);
 Ok(s.Folders(1).Count == 1 && s.Messages("archive").Count == 0, "deleted folder drops its mail");
@@ -283,6 +286,15 @@ Ok(Connector.Text("<p>One &amp; two</p><p>Three<br>four</p><ul><li>a</li><li>b</
     && Connector.Text("<a href=\"https://x.example/a\">the plan</a> <a href=\"mailto:a@x.example\">Ana</a> <a href=\"https://x.example\">https://x.example</a>") == "the plan (https://x.example/a) Ana https://x.example"
     && Connector.Text("<pre style=\"white-space:pre-wrap\">line 1\n\n\n\nline  2 &lt;ok&gt;</pre>") == "line 1\n\nline 2 <ok>"
     && Connector.Text("<style>p{color:red}</style><p>Hi</p>") == "Hi", "connector: mail as text, lists, links and plain text kept readable");
+
+// Dark reading pane: mail with its own dark design shows in it, with its colour-scheme rules settled for the look; other mail is inverted.
+const string designed = "<style>.top{background:#fff}@media (prefers-color-scheme: dark){.top{background:#292929}}@media screen and (prefers-color-scheme:light){.x{color:#000}}</style><div class=top>Hi</div>";
+Ok(MailLook.Class(designed, light: false) == "own" && MailLook.Fit(designed, light: false).Contains("@media (min-width:0px){.top{background:#292929}}")
+    && MailLook.Fit(designed, light: false).Contains("@media screen and (max-width:0px){.x")
+    && MailLook.Class(designed, light: true) == "" && MailLook.Fit(designed, light: true).Contains("@media (max-width:0px){.top")
+    && MailLook.Class("<p>Plain mail</p>", light: false) == "inv" && MailLook.Fit("<p>Plain mail</p>", light: false) == "<p>Plain mail</p>"
+    && MailLook.Class("<style>@media (prefers-color-scheme: light){p{color:#000}}</style>", light: false) == "inv"
+    && MailLook.Fit(new string('x', 2_000_000), light: false).StartsWith("<p>This message is too large"), "dark pane: own dark design, else inverted; colour-scheme rules settled");
 
 // Unsubscribe: the ways a list offers, best first; one click only with its Post header, https and a host name.
 const string listHeader = "<https://news.example.com/u?id=7>, <mailto:leave@club.example?subject=Remove%20me&body=a+b>";
