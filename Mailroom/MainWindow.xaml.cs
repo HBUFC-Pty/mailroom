@@ -108,6 +108,7 @@ public sealed partial class MainWindow : Window
     HashSet<string> seen = []; // Inbox messages that were there when Mailroom was last in front
     // Changes on their way to the server, shown in the list until the server's answer is stored. null = gone from this view.
     readonly Dictionary<string, Func<Msg, Msg?>> pending = [];
+    string? upToDate; DateTime upAt; // the last "up to date at" news in the status bar, and when it came
 
     public MainWindow(Store store, bool demo)
     {
@@ -194,18 +195,19 @@ public sealed partial class MainWindow : Window
             return;
         }
         StatusText.Text = store.Accounts().Count == 0 ? "Add an account to start" : "Checking for new mail";
+        Ticker();
         gmail = GmailSync.TryCreate(store);
         if (gmail != null)
         {
             gmail.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
-            gmail.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+            gmail.Status += s => DispatcherQueue.TryEnqueue(() => SyncStatus(s));
             _ = gmail.RunAsync(cts.Token);
         }
         StartImap(null);
         if (GraphSync.ClientId == "") return;
         sync = await GraphSync.CreateAsync(store);
         sync.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
-        sync.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+        sync.Status += s => DispatcherQueue.TryEnqueue(() => SyncStatus(s));
         _ = sync.RunAsync(cts.Token);
     }
 
@@ -213,8 +215,32 @@ public sealed partial class MainWindow : Window
     {
         imap = new ImapSync(store, dir);
         imap.Changed += () => DispatcherQueue.TryEnqueue(Refresh);
-        imap.Status += s => DispatcherQueue.TryEnqueue(() => StatusText.Text = s);
+        imap.Status += s => DispatcherQueue.TryEnqueue(() => SyncStatus(s));
         _ = imap.RunAsync(cts.Token);
+    }
+
+    // A sync's news in the status bar. "Up to date at 21:18:07" also says how long ago, counted up each second (Ticker)
+    // until other news takes its place.
+    void SyncStatus(string s)
+    {
+        upToDate = s.Contains(": up to date at ") ? s : null;
+        upAt = DateTime.Now;
+        StatusText.Text = s + Ago();
+    }
+
+    string Ago()
+    {
+        if (upToDate == null) return "";
+        var n = (int)(DateTime.Now - upAt).TotalSeconds;
+        return n < 60 ? $" ({n} second{(n == 1 ? "" : "s")} ago)" : $" ({n / 60} minute{(n / 60 == 1 ? "" : "s")} ago)";
+    }
+
+    void Ticker()
+    {
+        var t = DispatcherQueue.CreateTimer();
+        t.Interval = TimeSpan.FromSeconds(1);
+        t.Tick += (_, _) => { if (upToDate != null && StatusText.Text.StartsWith(upToDate)) StatusText.Text = upToDate + Ago(); };
+        t.Start();
     }
 
     static void OpenOutside(string uri)
