@@ -193,7 +193,7 @@ public sealed class GmailSync
         {
             try
             {
-                using var d = await CallAsync(token, $"messages/{ids[i]}?format=metadata&metadataHeaders=From&metadataHeaders=Subject", ct);
+                using var d = await CallAsync(token, $"messages/{ids[i]}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=To", ct);
                 var m = d.RootElement;
                 var labels = m.TryGetProperty("labelIds", out var ls) ? ls.EnumerateArray().Select(x => x.GetString()!).ToList() : [];
                 string? H(string n) => Header(m, n);
@@ -202,12 +202,16 @@ public sealed class GmailSync
                 got[i] = (ids[i], labels.Select(folder).ToList(), new Msg(ids[i], sender, H("Subject") ?? "(no subject)",
                     WebUtility.HtmlDecode(m.TryGetProperty("snippet", out var s) ? s.GetString() ?? "" : ""),
                     DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(m.GetProperty("internalDate").GetString()!)), !labels.Contains("UNREAD"),
-                    IsFlagged: labels.Contains("STARRED"), SenderEmail: ad?.Address ?? ""));
+                    IsFlagged: labels.Contains("STARRED"), SenderEmail: ad?.Address ?? "", To: Names(H("To"))));
             }
             catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { got[i] = (ids[i], [], null); } // deleted for good
         });
         if (store.SaveCopies(a.Id, got) > 0) Changed?.Invoke();
     }
+
+    // The names in an address header such as To, or the address where one has no name.
+    public static string Names(string? header) => MimeKit.InternetAddressList.TryParse(header ?? "", out var list)
+        ? string.Join(", ", list.Mailboxes.Select(b => b.Name is { Length: > 0 } n ? n : b.Address)) : header ?? "";
 
     // The text of new Inbox mail, fetched before it is opened so it shows at once: up to 10 a pass, one at a time.
     // ponytail: opening one that is being fetched here fetches it twice; share the download if that ever shows

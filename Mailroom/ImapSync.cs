@@ -125,6 +125,8 @@ public sealed class ImapSync(Store store, string? dir = null)
                 row["bodyPreview"] = m.PreviewText ?? "";
                 row["receivedDateTime"] = (m.InternalDate ?? m.Envelope?.Date ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");
                 row["from"] = new JsonObject { ["emailAddress"] = new JsonObject { ["name"] = from?.Name ?? "", ["address"] = from?.Address ?? "" } };
+                row["toRecipients"] = new JsonArray((m.Envelope?.To.Mailboxes ?? []).Select(b => (JsonNode)new JsonObject
+                    { ["emailAddress"] = new JsonObject { ["name"] = b.Name ?? "", ["address"] = b.Address } }).ToArray());
                 page.Add(row);
             }
         if (page.Count > 0 && store.ApplyDelta(fid, JsonSerializer.SerializeToElement(new JsonObject { ["value"] = page })) > 0) Changed?.Invoke();

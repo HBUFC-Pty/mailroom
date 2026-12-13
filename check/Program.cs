@@ -188,6 +188,33 @@ Ok(demo.Files("demo3")!.Single() is { Name: "Quote 40 training tops.pdf", Data.L
 demo.DemoSent(new Draft(1, "ana@club.example", "", "", "With a file", "<p>x</p>", "x", Files: [new("9", "a.txt", "text/plain", 2, [104, 105])]));
 Ok(demo.Messages("sentitems").Single(m => m.Subject == "With a file") is var sent && demo.Files(sent.Id)!.Single() is { Id: "1", Name: "a.txt", Data: [104, 105] }, "demo send keeps the file in Sent Items");
 
+// Sent mail and drafts name who they went to; other mail who sent it. A change that leaves the recipients out keeps them.
+Ok(sent.Who == "To: ana@club.example" && demo.Messages("inbox")[0] is { Outgoing: false } im && im.Who == im.Sender, "sent mail names who it went to, inbox mail who sent it");
+demo.ApplyOne("drafts", """{"id":"d1","subject":"Fixtures","from":{"emailAddress":{"name":"Demo","address":"demo@example.com"}},"toRecipients":[{"emailAddress":{"name":"Ana","address":"ana@club.example"}},{"emailAddress":{"name":"","address":"ben@club.example"}}]}""");
+demo.ApplyOne("drafts", """{"id":"d1","isRead":true}""");
+Ok(demo.Message("d1") is { Who: "To: Ana, ben@club.example", Outgoing: true }, "a draft names its recipients, kept through a change");
+Ok(GmailSync.Names("\"Ana Smith\" <ana@club.example>, ben@club.example") == "Ana Smith, ben@club.example" && GmailSync.Names(null) == "", "gmail To header to names");
+
+// Mail stored before recipients were kept: Sent and Drafts load again (a Gmail account fills them, then carries on), the rest stays.
+var preTo = Path.Combine(Path.GetTempPath(), $"mailroom-preto-{Guid.NewGuid():N}.db");
+var pre = new Store(preTo);
+pre.AddAccount("g@example.com", "google:g@example.com");
+pre.SaveFolders(1, [("g1:INBOX", "Inbox"), ("g1:SENT", "Sent Items")]);
+pre.SaveCopies(1, [("a", ["g1:INBOX"], G("Training moved", true)), ("b", ["g1:SENT"], G("Kit order", true))]);
+pre.SetCursor(1, "12345");
+pre.SetDelta("g1:INBOX", "filled");
+pre.SetDelta("g1:SENT", "filled");
+using (var pc = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={preTo}"))
+{
+    pc.Open();
+    using var cmd = pc.CreateCommand();
+    cmd.CommandText = "ALTER TABLE messages DROP COLUMN recipients"; // as a store from before this change
+    cmd.ExecuteNonQuery();
+}
+var up = new Store(preTo);
+Ok(up.Messages("g1:SENT").Count == 0 && up.Messages("g1:INBOX").Count == 1 && up.Cursor(1) == "fill:12345"
+    && up.FolderDeltas(1).ToDictionary(f => f.Id, f => f.Delta) is { } ds && ds["g1:SENT"] == null && ds["g1:INBOX"] == "filled", "older store: Sent loads again, Inbox and history stay");
+
 // The connector Claude talks to, on the demo mailbox: MCP a line at a time, mail from the store, changes and drafts handed to the
 // window (here a stand-in that writes down what it was asked).
 var changes = new List<string>();

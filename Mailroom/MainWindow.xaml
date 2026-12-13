@@ -176,7 +176,7 @@
                                     <Grid Padding="10,10,10,12" ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="2" BorderBrush="#2B2B2B" BorderThickness="0,0,0,1">
                                         <!-- Which account the message is in; left empty while there is only one account. -->
                                         <Ellipse Width="8" Height="8" Fill="{x:Bind local:Ui.RowDot(M.AccountId), Mode=OneWay}" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{x:Bind M.Sender, Mode=OneWay}" FontSize="14" FontWeight="{x:Bind local:Ui.Weight(M.IsRead), Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind M.Who, Mode=OneWay}" FontSize="14" FontWeight="{x:Bind local:Ui.Weight(M.IsRead), Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Grid.Column="2" Text="{x:Bind local:Ui.When(M.Received), Mode=OneWay}" FontSize="12" Foreground="#C5C5C5" VerticalAlignment="Center" />
                                         <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind M.Subject, Mode=OneWay}" FontSize="13" FontWeight="{x:Bind local:Ui.Weight(M.IsRead), Mode=OneWay}"
                                                    Foreground="{x:Bind local:Ui.SubjectColor(M.IsRead), Mode=OneWay}" TextTrimming="CharacterEllipsis" />

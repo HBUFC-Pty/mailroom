@@ -157,6 +157,8 @@ Right-click a folder and choose Hide folder to move it into the [hidden] group a
 
 Double-click an account's name to collapse it to that one line, and again to open it. Right-click it for Collapse or Expand. Mailroom remembers which accounts are collapsed, and their Inbox still shows in All inboxes.
 
+In Sent Items and Drafts the list and the reading pane name who the mail went to ("To: ..."), as Outlook does; everywhere else they name who sent it. The connector lists sent mail the same way and gives the To line when Claude reads a message. Mail stored before Mailroom kept recipients loads again once for those two folders.
+
 ## Signing in to Gmail
 
 Sign-in uses a **Mailroom** Google Cloud project made 11 December 2026 under our Google Workspace organisation. Its sign-in is **Internal**, so only that organisation's Google accounts can use it and Google never asks to review it. It can read, label, star, trash and send mail (`gmail.modify`), but not delete mail for good. An account that signed in while Mailroom was read-only (`gmail.readonly`) needs Add account, Gmail once more before the buttons work; the status bar says so. Setup, in case it needs making again:

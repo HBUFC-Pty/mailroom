@@ -93,9 +93,11 @@ public static class Frames {
     return diff > a.Length / 4 / 500; // more than 0.2% of the pixels
   }
   // Areas are in window pixels; saveDir (optional) keeps every frame of every area as a PNG.
-  public static int[] Changes(IntPtr h, Rectangle[] areas, int ms, string saveDir) {
+  public static int[] Changes(IntPtr h, Rectangle[] areas, int ms, string saveDir) { return Changes(h, areas, ms, saveDir, 0); }
+  // mergeMs: a change less than mergeMs after the area's last one is part of the same change, not a new one.
+  public static int[] Changes(IntPtr h, Rectangle[] areas, int ms, string saveDir, int mergeMs) {
     if (string.IsNullOrEmpty(saveDir)) saveDir = null; else System.IO.Directory.CreateDirectory(saveDir);
-    var counts = new int[areas.Length]; var prev = new byte[areas.Length][]; var sw = Stopwatch.StartNew();
+    var counts = new int[areas.Length]; var prev = new byte[areas.Length][]; var last = new long[areas.Length]; var sw = Stopwatch.StartNew();
     for (int n = 0; sw.ElapsedMilliseconds < ms; n++) {
       R r; GetWindowRect(h, out r);
       using (var bmp = new Bitmap(r.Ri - r.L, r.B - r.T, PixelFormat.Format32bppArgb)) {
@@ -103,7 +105,11 @@ public static class Frames {
         for (int k = 0; k < areas.Length; k++) {
           if (saveDir != null) using (var part = bmp.Clone(areas[k], bmp.PixelFormat)) part.Save(saveDir + "\\" + n.ToString("00") + "-" + k + ".png");
           var b = Bytes(bmp, areas[k]);
-          if (prev[k] != null && Differs(prev[k], b)) counts[k]++;
+          if (prev[k] != null && Differs(prev[k], b)) {
+            var t = sw.ElapsedMilliseconds;
+            if (counts[k] == 0 || t - last[k] >= mergeMs) counts[k]++;
+            last[k] = t;
+          }
           prev[k] = b;
         }
       }
@@ -330,7 +336,7 @@ $tests = [ordered]@{
         Check 'Send closes the compose window' (Shut) ''
         Main
         Click (Folder 'Sent Items') 'Sent Items'
-        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
 
         Click (Folder 'Archive') 'Archive folder'
         Click (Row $pitch) 'a message to answer'
@@ -410,13 +416,15 @@ $tests = [ordered]@{
         Check 'the sent copy lists the file' ($null -ne (Button 'sizes.csv, 21 bytes')) ((Buttons) -join ' | ')
 
         # Switching mail, filmed in the reading pane: the header and the mail's text change together, once a switch. When
-        # each mail loaded a page of its own, the text came about 150 ms after the header: two changes a switch.
+        # each mail loaded a page of its own, the text came about 150 ms after the header: two changes a switch. Together
+        # can still mean two frames in a row (filmed here 13 Dec: 20 to 30 ms apart, up to 10 changes for 6 switches), so a
+        # change within 100 ms of the last one counts as the same change.
         Click (Folder 'All inboxes') 'All inboxes'
         Click (Row $agenda) $agenda
         $wr = New-Object Frames+R; [Frames]::GetWindowRect($hwnd, [ref]$wr) | Out-Null
         $x = [int]((Named 'Messages').Current.BoundingRectangle.Right - $wr.L + 24); $y = [int](($wr.B - $wr.T) / 6)
         $pane = [System.Drawing.Rectangle[]]@(New-Object System.Drawing.Rectangle $x, $y, ([int]($wr.Ri - $wr.L - $x - 40)), ([int]($wr.B - $wr.T - $y - 60)))
-        $film = [powershell]::Create().AddScript({ param($h, $a, $d) [Frames]::Changes($h, $a, 4500, $d) }).AddArgument($hwnd).AddArgument($pane).AddArgument($FramesTo)
+        $film = [powershell]::Create().AddScript({ param($h, $a, $d) [Frames]::Changes($h, $a, 4500, $d, 100) }).AddArgument($hwnd).AddArgument($pane).AddArgument($FramesTo)
         $job = $film.BeginInvoke()
         $switches = $booking, $agenda, $invoice, $agenda, $booking, $agenda
         foreach ($s in $switches) { Click (Row $s) $s -Quick; Start-Sleep -Milliseconds 350 }
