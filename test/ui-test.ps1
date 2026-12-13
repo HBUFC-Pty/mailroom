@@ -3,7 +3,8 @@ Clicks through Mailroom's demo mailbox the way a person does, with real mouse cl
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending, answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
-a sender, leaving a mailing list with Unsubscribe, attachments (saved through the Windows save box, attached through the open box, forwarded), and closing the
+a sender, leaving a mailing list with Unsubscribe, attachments (saved through the Windows save box, attached through the open box, forwarded), the
+calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
 times: with changes
 going through; with every change failing (--demo-offline), where what was shown must come back and a failed send keeps
@@ -428,6 +429,27 @@ $tests = [ordered]@{
         Click (Folder 'Sent Items') 'Sent Items'
         Click (Row 'Kit sizes') 'the sent mail with a file'
         Check 'the sent copy lists the file' ($null -ne (Button 'sizes.csv, 21 bytes')) ((Buttons) -join ' | ')
+
+        # The calendar, in place of the mail panes: the demo's events on their days, a task on the day it is due, and beside
+        # them To do: tasks with no date and flagged mail, which opens in Mail when picked.
+        function ToDo { @((Named 'To do list').FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) }
+        Click (Folder 'All inboxes') 'All inboxes'
+        Click (Row $agenda) $agenda
+        Click (Named 'Flag') 'Flag'
+        Click (Named 'Calendar') 'Calendar'
+        Check 'Calendar opens on this week, in place of the mail, with today''s events' ($null -eq (Named 'Messages') -and $null -ne (Button 'Training, ') -and $null -ne (Button 'Kit fitting, ')) ((Buttons) -join ' | ')
+        Click (Named 'Month') 'Month'
+        Check 'Month shows tomorrow''s meeting and the task on its day' ($null -ne (Button 'Committee meeting, ') -and $null -ne (Button 'To do: Send the kit order')) ((Buttons) -join ' | ')
+        Click (Named 'Day') 'Day'
+        Click (Named 'Next') 'Next'
+        Check 'Day, then Next: tomorrow, with only its meeting' ($null -ne (Button 'Committee meeting, ') -and $null -eq (Button 'Training, ')) ((Buttons) -join ' | ')
+        Click (Named 'Today') 'Today'
+        Click (Named 'Week') 'Week'
+        $todo = @(ToDo | ForEach-Object { $_.Current.Name })
+        Check 'To do lists the task with no date and the flagged mail' ($todo -contains 'Book the minibus, to do, For the away game' -and $todo -contains "$agenda, flagged mail from Weekly planning") ($todo -join ' | ')
+        Click (ToDo | Where-Object { $_.Current.Name -like "$agenda,*" }) 'the flagged mail in To do'
+        Check 'picking flagged mail opens it in Mail' ($null -ne (Named 'Messages') -and (Steady $agenda)) (Open)
+        Click (Named 'Flag') 'Unflag'
 
         # Switching mail, filmed in the reading pane: the header and the mail's text change together, once a switch. When
         # each mail loaded a page of its own, the text came about 150 ms after the header: two changes a switch. Together

@@ -17,8 +17,9 @@ public sealed class GmailSync
 {
     // Desktop OAuth client of the Mailroom Google Cloud project, kept outside the repo (see README).
     static readonly string ClientFile = Path.Combine(Paths.Data, "google-client.json");
-    // Read, label, star, trash and send. It cannot delete mail for good.
-    const string Scope = "https://www.googleapis.com/auth/gmail.modify";
+    // Mail: read, label, star, trash and send; it cannot delete mail for good. Calendar and Tasks: read and change.
+    public const string CalendarScope = "https://www.googleapis.com/auth/calendar";
+    const string Scope = "https://www.googleapis.com/auth/gmail.modify " + CalendarScope + " https://www.googleapis.com/auth/tasks";
     const int FirstFill = 300; // newest messages per label on the first sync
     // System labels shown as folders, with Outlook names so they sort like Outlook; user labels keep their own names.
     static readonly Dictionary<string, string> SystemNames = new()
@@ -29,12 +30,15 @@ public sealed class GmailSync
     readonly Store store;
     readonly string clientId, clientSecret;
     readonly Storage tokens = Storage.Create(new StorageCreationPropertiesBuilder("google.tokens", Paths.Data).Build()); // DPAPI, this Windows user
-    readonly Dictionary<string, (string Token, DateTime Until)> access = [];
+    readonly Dictionary<string, (string Token, DateTime Until, string Scope)> access = [];
     readonly HttpClient http = new() { BaseAddress = new("https://gmail.googleapis.com/gmail/v1/users/me/") };
     TaskCompletionSource kick = new();
+    readonly Dictionary<long, DateTime> calendarDue = []; // when each account's calendar is read next
 
     public event Action? Changed;
     public event Action<string>? Status;
+    // Accounts whose calendar is not showing, and what to do about it.
+    public readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> CalendarTrouble = new();
 
     GmailSync(Store store, string id, string secret) { this.store = store; clientId = id; clientSecret = secret; }
 
@@ -64,6 +68,7 @@ public sealed class GmailSync
             {
                 ["client_id"] = clientId, ["redirect_uri"] = redirect, ["response_type"] = "code", ["scope"] = Scope,
                 ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", ["access_type"] = "offline", ["prompt"] = "consent", ["state"] = state,
+                ["include_granted_scopes"] = "true",
             })) { UseShellExecute = true });
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -87,8 +92,9 @@ public sealed class GmailSync
             using var profile = await CallAsync(at, "profile", ct);
             var email = profile.RootElement.GetProperty("emailAddress").GetString()!;
             SaveRefresh(email, refresh);
-            access[email] = (at, DateTime.UtcNow.AddSeconds(t.RootElement.GetProperty("expires_in").GetInt32() - 60));
+            access[email] = (at, DateTime.UtcNow.AddSeconds(t.RootElement.GetProperty("expires_in").GetInt32() - 60), Granted(t.RootElement));
             store.AddAccount(email, "google:" + email);
+            calendarDue.Clear(); // signed in again for the calendar: read it on this pass
             kick.TrySetResult();
         }
         finally { listener.Stop(); }
@@ -106,6 +112,7 @@ public sealed class GmailSync
                     await SyncAsync(a, ct);
                     await PrefetchAsync(a);
                     Status?.Invoke($"{a.Email}: up to date at {DateTime.Now:HH:mm:ss}");
+                    await CalendarWhenDueAsync(a, ct);
                 }
                 catch (SignInNeededException e) { Log($"{a.Email}: {e.Message}"); Status?.Invoke($"{a.Email}: sign in again (Add account)"); }
                 catch (HttpRequestException e) { Log($"{a.Email}: {e.Message}"); Status?.Invoke($"{a.Email}: offline or busy ({(int?)e.StatusCode}), showing stored mail"); }
@@ -385,8 +392,74 @@ public sealed class GmailSync
         if (!Refreshes().TryGetValue(email, out var refresh)) throw new SignInNeededException("No Google sign-in stored for " + email);
         using var d = await TokenRequest(new() { ["refresh_token"] = refresh, ["grant_type"] = "refresh_token" });
         var at = d.RootElement.GetProperty("access_token").GetString()!;
-        access[email] = (at, DateTime.UtcNow.AddSeconds(d.RootElement.GetProperty("expires_in").GetInt32() - 60));
+        access[email] = (at, DateTime.UtcNow.AddSeconds(d.RootElement.GetProperty("expires_in").GetInt32() - 60), Granted(d.RootElement));
         return at;
+    }
+
+    // What a sign-in allows, from Google's token answer: one signed in before the calendar, or with Calendar unticked, cannot read it.
+    static string Granted(JsonElement token) => token.TryGetProperty("scope", out var s) ? s.GetString() ?? "" : "";
+
+    // Every minute: the calendars ticked in Google Calendar, from six weeks back to half a year ahead, and every open task.
+    // ponytail: downloads that window afresh each time and swaps it in whole; Google's sync tokens if that ever costs too much
+    async Task CalendarAsync(Account a, CancellationToken ct)
+    {
+        var token = await TokenAsync(a.Email);
+        if (access[a.Email].Scope is { Length: > 0 } granted && !granted.Split(' ').Contains(CalendarScope)) // none said: Google's answer decides
+            throw new SignInNeededException("Sign in again to show this calendar: Add account, then Gmail, and leave Calendar and Tasks ticked.");
+        const string api = "https://www.googleapis.com/calendar/v3/", tasksApi = "https://tasks.googleapis.com/tasks/v1/";
+        string Utc(int days) => DateTime.UtcNow.Date.AddDays(days).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        // Every page of a list, its items one by one.
+        async Task<List<JsonElement>> All(string url)
+        {
+            var all = new List<JsonElement>();
+            for (string? page = null; ;)
+            {
+                using var r = await CallAsync(token, url + (page == null ? "" : "&pageToken=" + Uri.EscapeDataString(page)), ct);
+                if (r.RootElement.TryGetProperty("items", out var items)) all.AddRange(items.EnumerateArray().Select(x => x.Clone()));
+                page = r.RootElement.TryGetProperty("nextPageToken", out var p) ? p.GetString() : null;
+                if (page == null) return all;
+            }
+        }
+        var events = new List<CalEvent>();
+        foreach (var c in await All(api + "users/me/calendarList?maxResults=250&fields=items(id,summary,summaryOverride,selected),nextPageToken"))
+        {
+            if (!c.TryGetProperty("selected", out var shown) || !shown.GetBoolean()) continue;
+            var id = c.GetProperty("id").GetString()!;
+            var name = (c.TryGetProperty("summaryOverride", out var o) ? o : c.TryGetProperty("summary", out var s) ? s : default) is { ValueKind: JsonValueKind.String } n ? n.GetString()! : id;
+            events.AddRange((await All($"{api}calendars/{Uri.EscapeDataString(id)}/events?singleEvents=true&maxResults=2500&timeMin={Utc(-42)}&timeMax={Utc(183)}&fields=items(id,status,summary,location,start,end),nextPageToken"))
+                .Select(e => Cal.FromGoogle(a.Id, id, name, e)).OfType<CalEvent>());
+        }
+        var tasks = new List<TaskItem>();
+        foreach (var l in await All(tasksApi + "users/@me/lists?maxResults=100&fields=items(id),nextPageToken"))
+        {
+            var id = l.GetProperty("id").GetString()!;
+            tasks.AddRange((await All($"{tasksApi}lists/{Uri.EscapeDataString(id)}/tasks?showCompleted=false&maxResults=100&fields=items(id,title,notes,due),nextPageToken"))
+                .Select(t => Cal.FromGoogleTask(a.Id, id, t)));
+        }
+        if (store.SaveCalendar(a.Id, events, tasks)) Changed?.Invoke();
+    }
+
+    // The calendar, when it is due, in its own try: a calendar that cannot be read never holds up mail.
+    async Task CalendarWhenDueAsync(Account a, CancellationToken ct)
+    {
+        if (DateTime.UtcNow < calendarDue.GetValueOrDefault(a.Id)) return;
+        calendarDue[a.Id] = DateTime.UtcNow.AddMinutes(1);
+        var was = CalendarTrouble.GetValueOrDefault(a.Email);
+        try
+        {
+            await CalendarAsync(a, ct);
+            CalendarTrouble.TryRemove(a.Email, out _);
+        }
+        catch (SignInNeededException e) { CalendarTrouble[a.Email] = e.Message; }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Forbidden)
+        {
+            Log($"{a.Email} calendar: {e.Message}");
+            CalendarTrouble[a.Email] = e.Message.Contains("insufficient", StringComparison.OrdinalIgnoreCase)
+                ? "Sign in again to show this calendar: Add account, then Gmail, and leave Calendar and Tasks ticked."
+                : "Google says no to the calendar. If the Google Calendar API or Google Tasks API is off in Mailroom's Google Cloud project, turn it on (README: Signing in to Gmail).";
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { Log($"{a.Email} calendar: {e.Message}"); } // offline or busy: the stored calendar shows, tried again in a minute
+        if (CalendarTrouble.GetValueOrDefault(a.Email) != was) Changed?.Invoke(); // the calendar shows the trouble, or stops showing it
     }
 
     async Task<JsonDocument> TokenRequest(Dictionary<string, string> f)

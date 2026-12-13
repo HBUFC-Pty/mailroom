@@ -15,6 +15,7 @@
     <Compile Include="..\Mailroom\GraphSync.cs" />
     <Compile Include="..\Mailroom\Connector.cs" />
     <Compile Include="..\Mailroom\Unsubscribe.cs" />
+    <Compile Include="..\Mailroom\Calendar.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageReference Include="MailKit" Version="5.1.0" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />

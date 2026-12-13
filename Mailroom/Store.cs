@@ -65,6 +65,9 @@ public sealed class Store
                 INSERT INTO msg_fts(msg_fts, rowid, sender, subject, preview) VALUES ('delete', old.n, old.sender, old.subject, old.preview);
                 INSERT INTO msg_fts(rowid, sender, subject, preview) VALUES (new.n, new.sender, new.subject, new.preview); END;
             CREATE TABLE IF NOT EXISTS trusted(address TEXT PRIMARY KEY COLLATE NOCASE);
+            CREATE TABLE IF NOT EXISTS events(account_id INTEGER NOT NULL, id TEXT NOT NULL, calendar TEXT, title TEXT, start_at TEXT NOT NULL,
+                end_at TEXT NOT NULL, all_day INTEGER NOT NULL, location TEXT, PRIMARY KEY(account_id, id));
+            CREATE TABLE IF NOT EXISTS tasks(account_id INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, due TEXT, notes TEXT, PRIMARY KEY(account_id, id));
             """);
         AddColumn("folders", "hidden", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("messages", "sender_email", "TEXT");
@@ -277,6 +280,55 @@ public sealed class Store
         return n;
     }
 
+    // An account's calendar and tasks as the server has them now, in place of what was stored. Says whether anything changed.
+    public bool SaveCalendar(long accountId, List<CalEvent> events, List<TaskItem> tasks)
+    {
+        events = events.DistinctBy(e => e.Id).OrderBy(e => e.Id, StringComparer.Ordinal).ToList();
+        tasks = tasks.DistinctBy(t => t.Id).OrderBy(t => t.Id, StringComparer.Ordinal).ToList();
+        if (Query($"SELECT {EventCols} FROM events WHERE account_id=$a", ToEvent, accountId).OrderBy(e => e.Id, StringComparer.Ordinal).SequenceEqual(events)
+            && Query("SELECT id, account_id, title, due, notes, 0 FROM tasks WHERE account_id=$a", ToTask, accountId).OrderBy(t => t.Id, StringComparer.Ordinal).SequenceEqual(tasks)) return false;
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        Cmd(c, tx, "DELETE FROM events WHERE account_id=$a", accountId).ExecuteNonQuery();
+        Cmd(c, tx, "DELETE FROM tasks WHERE account_id=$a", accountId).ExecuteNonQuery();
+        foreach (var e in events)
+            Cmd(c, tx, "INSERT INTO events(account_id, id, calendar, title, start_at, end_at, all_day, location) VALUES($a, $b, $c, $d, $e, $f, $g, $h)",
+                accountId, e.Id, e.Calendar, e.Title, At(e.Start, e.AllDay), At(e.End, e.AllDay), e.AllDay ? 1 : 0, e.Location).ExecuteNonQuery();
+        foreach (var t in tasks)
+            Cmd(c, tx, "INSERT INTO tasks(account_id, id, title, due, notes) VALUES($a, $b, $c, $d, $e)", accountId, t.Id, t.Title, t.Due is { } d ? At(d, true) : null, t.Detail).ExecuteNonQuery();
+        tx.Commit();
+        return true;
+    }
+
+    // Events that overlap the days from, up to to. All-day events keep their dates; timed ones are stored in UTC, so the
+    // text comparison is a day wider on each side and the exact cut is made here.
+    public List<CalEvent> Events(DateTime from, DateTime to) =>
+        Query($"SELECT {EventCols} FROM events WHERE start_at < $a AND end_at > $b ORDER BY start_at", ToEvent, At(to.AddDays(1), true), At(from.AddDays(-1), true))
+            .Where(e => e.Start < to && e.End > from).ToList();
+
+    // Every task: Google's, then flagged mail, once per message (Gmail keeps a copy per label), none that is in the bin or spam.
+    public List<TaskItem> Tasks() => Query("""
+        SELECT id, account_id, title, due, notes, 0 FROM tasks
+        UNION ALL
+        SELECT min(m.id), f.account_id, m.subject, NULL, m.sender, 1 FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.flagged = 1
+            GROUP BY f.account_id, substr(m.id, instr(m.id, '/') + 1) HAVING max(f.name IN ('Deleted Items', 'Junk Email', 'Spam')) = 0
+        """, ToTask);
+
+    const string EventCols = "id, account_id, calendar, title, start_at, end_at, all_day, location";
+
+    static string At(DateTime t, bool day) => day ? t.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+        : t.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
+    static DateTime FromAt(string s) => s.Length == 10
+        ? DateTime.ParseExact(s, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+        : DateTime.Parse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal).ToLocalTime();
+
+    static CalEvent ToEvent(SqliteDataReader r) => new(r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? "" : r.GetString(2), r.IsDBNull(3) ? "" : r.GetString(3),
+        FromAt(r.GetString(4)), FromAt(r.GetString(5)), r.GetInt64(6) != 0, r.IsDBNull(7) ? "" : r.GetString(7));
+
+    static TaskItem ToTask(SqliteDataReader r) => new(r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? "(no subject)" : r.GetString(2),
+        r.IsDBNull(3) ? null : FromAt(r.GetString(3)), r.IsDBNull(4) ? "" : r.GetString(4), r.GetInt64(5) != 0);
+
     // Per-account sync position (Gmail history id).
     public string? Cursor(long accountId) => Query("SELECT cursor FROM accounts WHERE id=$a", r => r.IsDBNull(0) ? null : r.GetString(0), accountId).Single();
 
@@ -309,6 +361,15 @@ public sealed class Store
         foreach (var id in new[] { "demo1", "demo3", "demo4", "demo6" }) SetUnsub(id, "");
         SetUnsub("demo5", Unsubscribe.Ways("<mailto:unsubscribe@example.com?subject=Unsubscribe>, <https://example.com/leave>", null));
         SetUnsub("demo2", Unsubscribe.Ways("<https://example.com/unsubscribe/demo>", "List-Unsubscribe=One-Click"));
+        // The demo calendar, around the day the sample mailbox is made: two events that overlap today, a meeting tomorrow, a
+        // tournament all day, a task due in two days and one with no date.
+        var today = DateTime.Today;
+        SaveCalendar(1, [
+            new("club/training", 1, "Club", "Training", today.AddHours(18), today.AddHours(19.5), false, "Pitch 1"),
+            new("club/fitting", 1, "Club", "Kit fitting", today.AddHours(18.5), today.AddHours(19), false, "Clubhouse"),
+            new("club/committee", 1, "Club", "Committee meeting", today.AddDays(1).AddHours(19), today.AddDays(1).AddHours(20), false, "Clubhouse"),
+            new("club/tournament", 1, "Club", "Under-12 tournament", today.AddDays(3), today.AddDays(4), true),
+        ], [new("tasks/minibus", 1, "Book the minibus", null, "For the away game"), new("tasks/kit", 1, "Send the kit order", today.AddDays(2))]);
     }
 
     // ponytail: a one-page PDF with no xref table, which PDF readers rebuild; enough for sample mail

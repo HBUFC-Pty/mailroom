@@ -88,7 +88,7 @@
             </Border>
 
             <!-- Command bar: New mail, then actions on the open message. -->
-            <Border Grid.Row="1" Margin="12,4,12,0" Padding="8,6" CornerRadius="8" Background="#D1242428" BorderBrush="#14FFFFFF" BorderThickness="1">
+            <Border x:Name="MailBar" Grid.Row="1" Margin="12,4,12,0" Padding="8,6" CornerRadius="8" Background="#D1242428" BorderBrush="#14FFFFFF" BorderThickness="1">
                 <Grid ColumnDefinitions="Auto,*">
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <Button Style="{StaticResource AccentButtonStyle}" MinHeight="32" Padding="14,0" Click="New_Click" AutomationProperties.Name="New mail">
@@ -123,16 +123,16 @@
                 <!-- Rail: Mail and Calendar, one click apart. -->
                 <Border CornerRadius="8" Background="#59000000" Padding="4,8">
                     <StackPanel Spacing="6" HorizontalAlignment="Center">
-                        <Button Style="{StaticResource RailButton}" Background="#2E60CDFF" ToolTipService.ToolTip="Mail" AutomationProperties.Name="Mail">
-                            <FontIcon Glyph="&#xE715;" FontSize="18" Foreground="#60CDFF" />
+                        <Button x:Name="MailRail" Style="{StaticResource RailButton}" Background="#2E60CDFF" Foreground="#60CDFF" Click="Mail_Click" ToolTipService.ToolTip="Mail" AutomationProperties.Name="Mail">
+                            <FontIcon Glyph="&#xE715;" FontSize="18" />
                         </Button>
-                        <Button Style="{StaticResource RailButton}" IsEnabled="False" AutomationProperties.Name="Calendar (coming in a later build step)">
+                        <Button x:Name="CalendarRail" Style="{StaticResource RailButton}" Click="Calendar_Click" ToolTipService.ToolTip="Calendar" AutomationProperties.Name="Calendar">
                             <FontIcon Glyph="&#xE787;" FontSize="18" />
                         </Button>
                     </StackPanel>
                 </Border>
 
-                <Border Grid.Column="1" CornerRadius="8" Background="#C71C1C20" Padding="4,12">
+                <Border x:Name="FolderPane" Grid.Column="1" CornerRadius="8" Background="#C71C1C20" Padding="4,12">
                     <Grid RowDefinitions="Auto,*,Auto">
                         <TextBlock Text="Unified" Margin="16,0,12,6" FontSize="12" FontWeight="SemiBold" Foreground="#9D9D9D" />
                         <ListView x:Name="FolderList" Grid.Row="1" ItemContainerStyle="{StaticResource Row}" SelectionChanged="FolderList_SelectionChanged" ContextRequested="FolderList_ContextRequested" DoubleTapped="FolderList_DoubleTapped" AutomationProperties.Name="Folders">
@@ -164,7 +164,7 @@
                     </Grid>
                 </Border>
 
-                <Border Grid.Column="2" CornerRadius="8" Background="#E6202024">
+                <Border x:Name="ListPane" Grid.Column="2" CornerRadius="8" Background="#E6202024">
                     <Grid RowDefinitions="Auto,*">
                         <Grid Padding="14,14,14,10" ColumnDefinitions="*,Auto" BorderBrush="#2B2B2B" BorderThickness="0,0,0,1">
                             <TextBlock x:Name="ListTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
@@ -192,7 +192,7 @@
                 </Border>
 
                 <!-- Reading pane: subject over the background, then the message on its own card. -->
-                <Grid Grid.Column="3" Padding="12,12,8,0" RowDefinitions="Auto,*" RowSpacing="14">
+                <Grid x:Name="ReadPane" Grid.Column="3" Padding="12,12,8,0" RowDefinitions="Auto,*" RowSpacing="14">
                     <TextBlock x:Name="ReadSubject" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" />
                     <Border x:Name="Card" Grid.Row="1" Padding="20,16" CornerRadius="8" Background="#27272C" BorderBrush="#14FFFFFF" BorderThickness="1">
                         <Grid RowDefinitions="Auto,Auto,*" RowSpacing="16">
@@ -243,6 +243,37 @@
                         </Grid>
                     </Border>
                     <TextBlock x:Name="NoMsg" Grid.RowSpan="2" Text="Select a message to read it." Visibility="Collapsed" Margin="0,120,0,0" HorizontalAlignment="Center" FontSize="14" Foreground="#E6E6E6" />
+                </Grid>
+
+                <!-- Calendar: in place of the three mail panes. The days are drawn in code (MainWindow.Calendar.cs). -->
+                <Grid x:Name="CalendarPane" Grid.Column="1" Grid.ColumnSpan="3" ColumnDefinitions="*,272" ColumnSpacing="8" Visibility="Collapsed">
+                    <Border CornerRadius="8" Background="#E6202024" Padding="12">
+                        <Grid RowDefinitions="Auto,*" RowSpacing="10">
+                            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="4">
+                                <Button Style="{StaticResource Tool}" Content="Today" Click="CalToday_Click" AutomationProperties.Name="Today" />
+                                <Button Grid.Column="1" Style="{StaticResource Tool}" Click="CalPrevious_Click" ToolTipService.ToolTip="Previous" AutomationProperties.Name="Previous">
+                                    <FontIcon Glyph="&#xE76B;" FontSize="14" />
+                                </Button>
+                                <Button Grid.Column="2" Style="{StaticResource Tool}" Click="CalNext_Click" ToolTipService.ToolTip="Next" AutomationProperties.Name="Next">
+                                    <FontIcon Glyph="&#xE76C;" FontSize="14" />
+                                </Button>
+                                <TextBlock x:Name="CalTitle" Grid.Column="3" Margin="8,0" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <SelectorBar x:Name="CalViews" Grid.Column="4" SelectionChanged="CalViews_SelectionChanged" AutomationProperties.Name="Calendar view">
+                                    <SelectorBarItem Text="Day" AutomationProperties.Name="Day" />
+                                    <SelectorBarItem Text="Week" AutomationProperties.Name="Week" IsSelected="True" />
+                                    <SelectorBarItem Text="Month" AutomationProperties.Name="Month" />
+                                </SelectorBar>
+                            </Grid>
+                            <Grid x:Name="CalBody" Grid.Row="1" />
+                        </Grid>
+                    </Border>
+                    <Border Grid.Column="1" CornerRadius="8" Background="#C71C1C20" Padding="4,12">
+                        <Grid RowDefinitions="Auto,Auto,*">
+                            <TextBlock Text="To do" Margin="12,0,12,2" FontSize="12" FontWeight="SemiBold" Foreground="#9D9D9D" />
+                            <StackPanel x:Name="CalTrouble" Grid.Row="1" Margin="12,6" Spacing="6" />
+                            <ListView x:Name="TaskList" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" ItemClick="TaskList_ItemClick" AutomationProperties.Name="To do list" />
+                        </Grid>
+                    </Border>
                 </Grid>
             </Grid>
 

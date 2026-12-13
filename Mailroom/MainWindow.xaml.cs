@@ -256,6 +256,7 @@ public sealed partial class MainWindow : Window
         Ui.ManyAccounts = accounts.Count > 1;
         ShowList();
         Badge();
+        DrawCalendar();
         refreshing = false;
     }
 
