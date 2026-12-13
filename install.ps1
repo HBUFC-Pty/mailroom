@@ -11,7 +11,12 @@ $stage = Join-Path $PSScriptRoot 'Mailroom\bin\install'
 # and the window then fails to load.
 dotnet build (Join-Path $PSScriptRoot 'Mailroom') -c Release -o $stage
 if ($LASTEXITCODE) { throw 'Build failed, nothing installed' }
-Get-Process Mailroom -ErrorAction SilentlyContinue | Where-Object Path -like "$dest\*" | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
+# Closing Mailroom's window only puts it in the notification area, so the new build's --quit ends it.
+# ponytail: CloseMainWindow is for a Mailroom from before the tray, which has no --quit; drop it once none is installed
+$old = @(Get-Process Mailroom -ErrorAction SilentlyContinue | Where-Object Path -like "$dest\*")
+$old | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+if ($old) { Start-Process (Join-Path $stage 'Mailroom.exe') '--quit' -Wait }
+$old | ForEach-Object { $_.WaitForExit(5000) | Out-Null }
 # robocopy copies only the files that changed, prints only errors, and returns 8 or more when a file could not be copied
 robocopy $stage $dest /E /R:3 /W:1 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -ge 8) { throw 'Mailroom was not fully updated, most likely because it is open. Close it, then run this again.' }
