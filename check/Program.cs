@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Mailroom;
 
@@ -283,6 +284,32 @@ Ok(Connector.Text("<p>One &amp; two</p><p>Three<br>four</p><ul><li>a</li><li>b</
     && Connector.Text("<pre style=\"white-space:pre-wrap\">line 1\n\n\n\nline  2 &lt;ok&gt;</pre>") == "line 1\n\nline 2 <ok>"
     && Connector.Text("<style>p{color:red}</style><p>Hi</p>") == "Hi", "connector: mail as text, lists, links and plain text kept readable");
 
+// Unsubscribe: the ways a list offers, best first; one click only with its Post header, https and a host name.
+const string listHeader = "<https://news.example.com/u?id=7>, <mailto:leave@club.example?subject=Remove%20me&body=a+b>";
+Ok(Unsubscribe.Ways(listHeader, "List-Unsubscribe=One-Click") == "POST https://news.example.com/u?id=7\nmailto:leave@club.example?subject=Remove%20me&body=a+b\nhttps://news.example.com/u?id=7"
+    && Unsubscribe.Ways(listHeader, null) == "mailto:leave@club.example?subject=Remove%20me&body=a+b\nhttps://news.example.com/u?id=7"
+    && Unsubscribe.Ways("<http://news.example.com/u>", "List-Unsubscribe=One-Click") == "http://news.example.com/u"
+    && Unsubscribe.Ways("<https://127.0.0.1/u>, <https://intranet/u>", "List-Unsubscribe=One-Click") == "https://127.0.0.1/u"
+    && Unsubscribe.Ways(null, null) == "" && Unsubscribe.Ways("not a link", null) == "", "unsubscribe: one click, then email, then the web page");
+Ok(Unsubscribe.Mailto("mailto:leave@club.example?subject=Remove%20me&body=a+b") == ("leave@club.example", "Remove me", "a+b")
+    && Unsubscribe.Mailto("mailto:leave@club.example") == ("leave@club.example", "", ""), "unsubscribe: a mailto link's address, subject and text");
+var posted = new List<HttpRequestMessage>();
+var bodies = new List<string>();
+var answerWith = HttpStatusCode.OK;
+await Unsubscribe.OneClickAsync("https://news.example.com/u?id=7", new Answer(async r => { posted.Add(r); bodies.Add(await r.Content!.ReadAsStringAsync()); return new(answerWith); }));
+answerWith = HttpStatusCode.Found; // a redirect is not followed, and is not a yes
+var redirected = "";
+try { await Unsubscribe.OneClickAsync("https://news.example.com/u?id=7", new Answer(r => Task.FromResult(new HttpResponseMessage(answerWith)))); } catch (HttpRequestException e) { redirected = e.Message; }
+Ok(posted.Single() is { Method.Method: "POST" } p && p.RequestUri!.ToString() == "https://news.example.com/u?id=7" && bodies.Single() == "List-Unsubscribe=One-Click"
+    && p.Content!.Headers.ContentType!.MediaType == "application/x-www-form-urlencoded" && p.Headers.UserAgent.ToString() == "Mailroom/1.0" && !p.Headers.Contains("Cookie")
+    && redirected == "news.example.com answered 302 Found.", "unsubscribe: the one-click POST, and a redirect counts as failed");
+// Kept per message, and none for mail in Junk or Spam. The demo has a newsletter that leaves by email and a desk that leaves in one click.
+demo.SaveFolders(1, [("inbox", "Inbox"), ("drafts", "Drafts"), ("sentitems", "Sent Items"), ("archive", "Archive"), ("deleteditems", "Deleted Items"), ("junkemail", "Junk Email")]);
+demo.ApplyOne("junkemail", """{"id":"j1","subject":"You won"}""");
+demo.SetUnsub("j1", "POST https://spam.example.com/u");
+Ok(demo.Unsub("demo5")!.StartsWith("mailto:unsubscribe@example.com") && demo.Unsub("demo2")!.StartsWith("POST https://example.com/") && demo.Unsub("demo1") == ""
+    && demo.Unsub("j1") == "" && demo.Unsub("new1") == null, "unsubscribe: kept per message, none in Junk");
+
 // IMAP and SMTP against a throwaway server on this PC, when one is given (README: Test server).
 if (Environment.GetEnvironmentVariable("MAILROOM_IMAP_TEST") is { Length: > 0 } imapTest) await ImapCheck.RunAsync(imapTest, Ok);
 else Console.WriteLine("skip imap: set MAILROOM_IMAP_TEST to run the IMAP checks");
@@ -291,3 +318,9 @@ Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 File.Delete(path);
 File.Delete(old);
 Console.WriteLine("all checks passed");
+
+// A web server stand-in: each request gets the answer given, and nothing leaves this PC.
+sealed class Answer(Func<HttpRequestMessage, Task<HttpResponseMessage>> answer) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => answer(request);
+}

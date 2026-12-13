@@ -526,6 +526,7 @@ public sealed partial class MainWindow : Window
         pics = store.IsTrusted(senderEmail);
         ShowFiles(m, store.Files(m.Id) ?? []);
         Show();
+        _ = ShowUnsub(m, account);
         try
         {
             var fetch = GmailSync.Owns(account) ? gmail?.BodyAsync(m.Id) : ImapSync.Owns(account) ? imap?.BodyAsync(m.Id) : sync?.BodyAsync(m.Id);
@@ -554,6 +555,77 @@ public sealed partial class MainWindow : Window
             if (readId == m.Id && from != "") { senderEmail = from; pics = store.IsTrusted(from); Show(); }
         }
         catch (Exception ex) when (ex is HttpRequestException or SignInNeededException) { } // no address: the picture bar offers Show pictures only
+    }
+
+    // Unsubscribe, for mail from a list that says how to leave it. The headers that say so are read once, the first time it opens.
+    async Task ShowUnsub(Msg m, Account account)
+    {
+        var ways = store.Unsub(m.Id);
+        UnsubButton.Visibility = Visibility.Collapsed;
+        if (ways == null)
+        {
+            try
+            {
+                var look = GmailSync.Owns(account) ? gmail?.UnsubAsync(m.Id) : ImapSync.Owns(account) ? imap?.UnsubAsync(m.Id) : sync?.UnsubAsync(m.Id);
+                if (look == null) return;
+                ways = await look;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or MsalException or SignInNeededException) { return; } // offline: asked again next time
+        }
+        if (readId != m.Id || ways == "") return;
+        var done = ways == "done";
+        UnsubText.Text = done ? "Unsubscribed" : "Unsubscribe";
+        AutomationProperties.SetName(UnsubButton, done ? "Unsubscribed from this list" : "Unsubscribe from this list");
+        UnsubButton.IsEnabled = !done;
+        UnsubButton.Visibility = Visibility.Visible;
+    }
+
+    // One click, the way the list asks: in the background (RFC 8058), by an email Mailroom sends, or on the list's web page.
+    // It says which before it goes. Microsoft 365 cannot send from Mailroom yet, so its mail skips the email way.
+    async void Unsub_Click(object sender, RoutedEventArgs e)
+    {
+        if (Picked is not Msg m || store.Unsub(m.Id) is not { Length: > 0 } ways || ways == "done") return;
+        var account = store.AccountOf(m.Id);
+        var sends = demo || GmailSync.Owns(account) || ImapSync.Owns(account);
+        if (ways.Split('\n').FirstOrDefault(w => sends || !w.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)) is not { } way)
+        {
+            StatusText.Text = $"This list is left by email, and Mailroom cannot send from {account.Email} yet.";
+            return;
+        }
+        var post = way.StartsWith("POST ");
+        var mail = way.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase);
+        var (to, subject, body) = mail ? Unsubscribe.Mailto(way) : ("", "", "");
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = $"Unsubscribe from {m.Sender}?", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+            PrimaryButtonText = post || mail ? "Unsubscribe" : "Open the page",
+            Content = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = post ? $"Mailroom asks {new Uri(way[5..]).Host} to stop sending this mail to {account.Email}."
+                    : mail ? $"Mailroom sends an email to {to} from {account.Email}, asking to be taken off the list."
+                    : $"The list's unsubscribe page on {new Uri(way).Host} opens in your browser.",
+            },
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!post && !mail) { _ = Launcher.LaunchUriAsync(new Uri(way)); return; } // the page has the last word, so it is not marked done
+        try
+        {
+            if (post && demo) await Task.Delay(300); // the demo's lists are made up: no request goes out
+            else if (post) await Unsubscribe.OneClickAsync(way[5..]);
+            else if (await Write(Compose.Kind.New, from: account, send: true, fill: d => d with
+                {
+                    To = to, Subject = subject == "" ? "Unsubscribe" : subject, Text = body == "" ? "Unsubscribe" : body,
+                    Html = "<p>" + WebUtility.HtmlEncode(body == "" ? "Unsubscribe" : body) + "</p>",
+                }) is { } why) throw new HttpRequestException(why);
+            store.SetUnsub(m.Id, "done");
+            StatusText.Text = $"Unsubscribed from {m.Sender}.";
+            if (readId == m.Id) _ = ShowUnsub(m, account);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            StatusText.Text = "Could not unsubscribe: " + ex.Message;
+        }
     }
 
     // ponytail: NavigateToString caps at 2 MB; stream big mail through a virtual host when one turns up

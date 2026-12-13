@@ -205,6 +205,10 @@
                                     <TextBlock x:Name="ReadIn" FontSize="12" Foreground="#C5C5C5" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
+                                    <!-- Mail from a list that says how to leave it. Left of Reply, so it appearing moves no other button. -->
+                                    <Button x:Name="UnsubButton" Style="{StaticResource Tool}" Padding="8,0" Click="Unsub_Click" Visibility="Collapsed" AutomationProperties.Name="Unsubscribe from this list">
+                                        <TextBlock x:Name="UnsubText" Text="Unsubscribe" FontSize="12" />
+                                    </Button>
                                     <Button Style="{StaticResource Tool}" Padding="8,0" Click="Reply_Click" AutomationProperties.Name="Reply">
                                         <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE8CA;" FontSize="14" /><TextBlock Text="Reply" FontSize="12" /></StackPanel>
                                     </Button>

@@ -134,6 +134,7 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `Mailroom/ComposeWindow.xaml` | The window for a new mail, reply or forward. The body is an editable page with its scripts off, like the reading pane. |
 | `Mailroom/Compose.cs` | Who a reply goes to, RE: and FW:, the quoted original, and the message as sent (MIME). |
 | `Mailroom/Attachments.cs` | Files on a message: which Gmail parts are files, safe names, which kinds can run a program, sizes. |
+| `Mailroom/Unsubscribe.cs` | Leaving a mailing list: the ways its List-Unsubscribe headers offer, best first, and the one-click request. |
 | `Mailroom/Connector.cs` | The connector for Claude: MCP on a named pipe, its tools, and mail as plain text. |
 | `connector/` | `mailroom-connector.exe`, which Claude starts: it passes messages between Claude and the pipe, and answers for Mailroom while it is closed. |
 | `Mailroom/Assets/Mailroom.ico` | App icon: the mockup's envelope on the background's night-sky colours. |
@@ -156,6 +157,14 @@ Mail bodies are shown with scripts off and every remote load blocked, so trackin
 Right-click a folder and choose Hide folder to move it into the [hidden] group at the bottom of its account, closed until you pick it. Only Mailroom changes: Gmail keeps the label where it was. Right-click a hidden folder and choose Show folder to put it back. Inbox can't be hidden.
 
 Double-click an account's name to collapse it to that one line, and again to open it. Right-click it for Collapse or Expand. Mailroom remembers which accounts are collapsed, and their Inbox still shows in All inboxes.
+
+Mail from a mailing list that says how to leave it (its List-Unsubscribe header) has an Unsubscribe button left of Reply. Mailroom reads those headers the first time a message opens, and keeps them. It asks before it goes, saying what will happen, then takes the list's best way:
+
+1. **One click** (RFC 8058), when the list offers it over https: Mailroom posts the list's own request in the background, with no cookies and no following a redirect. In the demo nothing is sent.
+2. **An email** to the list's unsubscribe address, which Mailroom sends from the account the mail came to. Microsoft 365 skips this way until Mailroom can send from it.
+3. **The list's web page**, opened in your browser.
+
+Mail in Junk or Spam has no Unsubscribe: unsubscribing from spam only tells the spammer the address is read. Afterwards the button says Unsubscribed for that message. A list can take a few days to stop.
 
 In Sent Items and Drafts the list and the reading pane name who the mail went to ("To: ..."), as Outlook does; everywhere else they name who sent it. The connector lists sent mail the same way and gives the To line when Claude reads a message. Mail stored before Mailroom kept recipients loads again once for those two folders.
 

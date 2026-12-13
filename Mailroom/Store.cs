@@ -72,6 +72,7 @@ public sealed class Store
         // ponytail: added columns stand in for schema versions; a version table when a change is more than a new column
         AddColumn("accounts", "cursor", "TEXT");
         AddColumn("accounts", "collapsed", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("messages", "unsub", "TEXT");
         if (AddColumn("messages", "recipients", "TEXT"))
             // Sent mail and drafts stored before recipients were kept: load those folders again, so they say who mail went to.
             // Only this PC's copy goes: sync never deletes on the server. A Gmail account goes back to filling ("fill:<history
@@ -194,6 +195,14 @@ public sealed class Store
 
     public void SaveBody(string msgId, string html) => Exec("UPDATE messages SET body=$a WHERE id=$b", html, msgId);
 
+    // How to leave the list a message came from (Unsubscribe.Ways), "done" once left, null until its headers are read.
+    // Mail in Junk or Spam offers none: unsubscribing from spam tells the spammer the address is read.
+    public string? Unsub(string msgId) => Query("""
+        SELECT CASE WHEN f.name IN ('Junk Email', 'Spam') THEN '' ELSE m.unsub END FROM messages m LEFT JOIN folders f ON f.id = m.folder_id WHERE m.id=$a
+        """, r => r.IsDBNull(0) ? null : r.GetString(0), msgId).SingleOrDefault();
+
+    public void SetUnsub(string msgId, string ways) => Exec("UPDATE messages SET unsub=$a WHERE id=$b", ways, msgId);
+
     // An account's newest Inbox mail whose text is not on this PC yet, newest first, for sync to fetch before it is opened.
     // ponytail: the newest 50 only; older mail is fetched when opened, as before
     public List<string> Unfetched(long accountId) => Query("""
@@ -296,6 +305,10 @@ public sealed class Store
         SaveFiles("demo3", [Pdf("Quote 40 training tops.pdf", "Quote: 40 training tops")]);
         SaveFiles("demo6", [Pdf("Receipt 2026-118.pdf", "Receipt for invoice 2026-118: paid")]);
         foreach (var id in new[] { "demo1", "demo2", "demo4", "demo5" }) SaveFiles(id, []);
+        // Two lists to leave: the newsletter by email (which the demo files in Sent Items), the ticket desk in one click (pretended).
+        foreach (var id in new[] { "demo1", "demo3", "demo4", "demo6" }) SetUnsub(id, "");
+        SetUnsub("demo5", Unsubscribe.Ways("<mailto:unsubscribe@example.com?subject=Unsubscribe>, <https://example.com/leave>", null));
+        SetUnsub("demo2", Unsubscribe.Ways("<https://example.com/unsubscribe/demo>", "List-Unsubscribe=One-Click"));
     }
 
     // ponytail: a one-page PDF with no xref table, which PDF readers rebuild; enough for sample mail
