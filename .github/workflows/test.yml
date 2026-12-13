@@ -24,6 +24,9 @@ jobs:
         run: dotnet build Mailroom -nologo
       - name: Store checks
         run: dotnet run --project check
+      - name: Connector check
+        shell: powershell
+        run: .\test\connector-test.ps1
       # The machine starts at 1024 x 768, where the reading pane is too narrow for the pictures banner's buttons.
       - name: Screen to 1920 x 1080
         shell: powershell

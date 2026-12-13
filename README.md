@@ -105,7 +105,7 @@ Mailroom has a connector, so Claude (Claude Code or the Claude desktop app) can 
 - **change_mail:** read or unread, flag or unflag, archive, delete (to Deleted Items or Trash) or move. It shows in the window at once and goes to the server, as a click does.
 - **draft_mail:** a new mail, reply, reply to all or forward, with files from this PC, opens in a Mailroom compose window. **Nothing is sent until you press Send there.** Claude has no way to send mail.
 
-How it works: Mailroom answers on a named pipe that only your Windows user can open. Claude starts `mailroom-connector.exe`, which passes Claude's messages (MCP) to that pipe and the answers back. The connector never opens the mail database and never starts Mailroom, because a program started from inside the Claude desktop app gets a private copy of AppData and would not find your mail. If Mailroom is closed, Claude is told to start it; after Mailroom restarts, the next request goes through again.
+How it works: Mailroom answers on a named pipe that only your Windows user can open. Claude starts `mailroom-connector.exe`, which passes Claude's messages (MCP) to that pipe and the answers back. The connector never opens the mail database and never starts Mailroom, because a program started from inside the Claude desktop app gets a private copy of AppData and would not find your mail. If Claude starts while Mailroom is closed (at sign-in, or after Quit Mailroom), the connector still connects, with no tools, and once Mailroom opens it tells Claude to fetch the tools again (MCP's `tools/list_changed`). A request made while Mailroom is closed tells Claude to start it; after Mailroom restarts, the next request goes through again.
 
 `install.ps1` puts the connector next to Mailroom. To add it to Claude Code, for every project:
 
@@ -119,7 +119,7 @@ For the Claude desktop app's chats, add it in Settings, Developer, Edit Config (
 { "mcpServers": { "mailroom": { "command": "C:\\Users\\<you>\\AppData\\Local\\Programs\\Mailroom\\mailroom-connector.exe" } } }
 ```
 
-Mail is written by other people, so the connector tells Claude to treat what mail says as information and to ask you before acting on a request found in it. To try it on the sample mailbox, start `Mailroom.exe --demo` and give the connector `--demo`; files it saves then go to a temporary folder. `check` covers every tool without the window.
+Mail is written by other people, so the connector tells Claude to treat what mail says as information and to ask you before acting on a request found in it. To try it on the sample mailbox, start `Mailroom.exe --demo` and give the connector `--demo`; files it saves then go to a temporary folder. `check` covers every tool without the window, and `test/connector-test.ps1` checks the connector itself against the demo, started before Mailroom and after it.
 
 ## Where things live
 
@@ -134,13 +134,14 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `Mailroom/Compose.cs` | Who a reply goes to, RE: and FW:, the quoted original, and the message as sent (MIME). |
 | `Mailroom/Attachments.cs` | Files on a message: which Gmail parts are files, safe names, which kinds can run a program, sizes. |
 | `Mailroom/Connector.cs` | The connector for Claude: MCP on a named pipe, its tools, and mail as plain text. |
-| `connector/` | `mailroom-connector.exe`, which Claude starts: it passes messages between Claude and the pipe. |
+| `connector/` | `mailroom-connector.exe`, which Claude starts: it passes messages between Claude and the pipe, and answers for Mailroom while it is closed. |
 | `Mailroom/Assets/Mailroom.ico` | App icon: the mockup's envelope on the background's night-sky colours. |
 | `Mailroom/Taskbar.cs`, `Mailroom/Assets/Badge*.ico` | The taskbar badge: how many messages came in while Mailroom was not in front (1 to 9, then 9+), cleared when you switch to it. The same count is in the window title. Also the notification area icon and its menu. |
 | `tools/icons.py` | Draws the app icon and the badges (`python tools/icons.py`, needs Pillow). |
 | `check/` | Runnable checks for the store, `Compose.cs` and the connector, and for `ImapSync.cs` when a test server is given. |
 | `test/imap-test-dovecot.conf` | The throwaway IMAP test server's settings. |
 | `test/ui-test.ps1` | Clicks through the demo window and checks what it shows. |
+| `test/connector-test.ps1` | Starts the connector before the demo Mailroom and after it, and checks what Claude gets. No mouse or keyboard. |
 | `install.ps1` | Builds the app while the old one keeps running, quits it for a few seconds to copy the new one into `%LOCALAPPDATA%\Programs\Mailroom`, adds the connector there, and makes the desktop and Startup shortcuts. |
 
 Data is in `%LOCALAPPDATA%\Mailroom`: `mail.db` (your mail), `demo.db`, `msal.cache` and `google.tokens` (sign-in tokens, encrypted for your Windows user), `imap.logins` (other mail passwords, encrypted the same way), `google-client.json` (Google sign-in client, see below), `WebView2`, and `Opened` (files you opened from mail, cleared when Mailroom starts).
