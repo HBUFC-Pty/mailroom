@@ -135,6 +135,7 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `Mailroom/Compose.cs` | Who a reply goes to, RE: and FW:, the quoted original, and the message as sent (MIME). |
 | `Mailroom/Attachments.cs` | Files on a message: which Gmail parts are files, safe names, which kinds can run a program, sizes. |
 | `Mailroom/Unsubscribe.cs` | Leaving a mailing list: the ways its List-Unsubscribe headers offer, best first, and the one-click request. |
+| `Mailroom/MailLook.cs` | How a mail shows in the dark reading pane: in its own dark design when it has one (most big senders do), otherwise inverted. On white, always its light design. |
 | `Mailroom/Connector.cs` | The connector for Claude: MCP on a named pipe, its tools, and mail as plain text. |
 | `connector/` | `mailroom-connector.exe`, which Claude starts: it passes messages between Claude and the pipe, and answers for Mailroom while it is closed. |
 | `Mailroom/Assets/Mailroom.ico` | App icon: the mockup's envelope on the background's night-sky colours. |

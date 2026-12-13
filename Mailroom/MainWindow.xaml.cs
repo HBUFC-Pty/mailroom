@@ -69,16 +69,17 @@ public sealed partial class MainWindow : Window
     const string All = "*all";
 
     // Mail HTML is untrusted: scripts are off, and this policy blocks every remote load (tracking pictures included) until Show pictures.
-    // Dark: the mail is inverted and pictures inverted back, so mail written for white paper reads on the card (#27272C).
-    // Blocked pictures stay inverted so their alt text reads. The mail goes in #m, where the next one is swapped in (Show).
+    // Dark: mail with a dark design of its own shows in it ("own", MailLook); other mail is inverted ("inv") and pictures inverted back, so
+    // mail written for white paper reads on the card (#27272C). Blocked pictures stay inverted so their alt text reads.
+    // The mail goes in #m, where the next one is swapped in with its class (Show). The page has no doctype (quirks mode), where a
+    // table does not take its parent's text colour; senders design for mail apps where it does, so it does here too (:where adds no weight).
     static string Page(string html, bool pics, bool light) =>
         $"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:{(pics ? " https: http:" : "")}; style-src 'unsafe-inline'; font-src data:\">"
         + "<style>html{background:#fff;color-scheme:light}body{font-family:'Segoe UI',sans-serif;font-size:14px;margin:12px;color:#1b1b1b;overflow-wrap:anywhere}"
-        + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}"
-            + $"#m,#m :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
-        + "</style><div id=m>" + Fit(html) + "</div>";
-
-    static string Fit(string html) => html.Length < 1_900_000 ? html : "<p>This message is too large to show yet.</p>";
+        + ":where(#m) table{color:inherit}"
+        + (light ? "" : "html{background:#27272c!important}body{background:transparent!important;margin:0}#m.own{color:#e6e6e6;color-scheme:dark}"
+            + $"#m.inv,#m.inv :is(video,picture,svg,[background],[style*=background-image i]{(pics ? ",img" : "")}){{filter:invert(1) hue-rotate(180deg)}}")
+        + $"</style><div id=m class=\"{MailLook.Class(html, light)}\">" + MailLook.Fit(html, light) + "</div>";
 
     static readonly Regex RemotePic = new("""<img[^>]+src\s*=\s*["']?https?:""", RegexOptions.IgnoreCase);
 
@@ -651,7 +652,8 @@ public sealed partial class MainWindow : Window
             pageNav = null; // an older page finishing now must not count
             Body.CoreWebView2.NavigateToString(Page(html, look.pics, look.light));
         }
-        else _ = Body.CoreWebView2.ExecuteScriptAsync($"document.getElementById('m').innerHTML={JsonSerializer.Serialize(Fit(html))};scrollTo(0,0)");
+        else _ = Body.CoreWebView2.ExecuteScriptAsync($"var m=document.getElementById('m');m.className={JsonSerializer.Serialize(MailLook.Class(html, look.light))};"
+            + $"m.innerHTML={JsonSerializer.Serialize(MailLook.Fit(html, look.light))};scrollTo(0,0)");
     }
 
     // The open message's files, one button each: click opens, right-click (or the menu key) also offers Save as.
