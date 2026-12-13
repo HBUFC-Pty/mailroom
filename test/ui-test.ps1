@@ -367,12 +367,15 @@ $tests = [ordered]@{
         Check 'Show folder puts it back, and [hidden] goes' ($null -ne (Folder 'Drafts') -and $null -eq (HiddenRow)) ''
 
         # Collapsing an account: double-click its name and its folders go, along with the open one; right-click, Expand brings them back.
+        # The name's row stays the same row throughout: a replaced row fades out and back in, so the name looked to jump.
         Click (Folder 'Archive') 'Archive'
+        $accountRow = (Folder 'demo@example.com').GetRuntimeId() -join '.'
         Click (Folder 'demo@example.com') 'the account name' -Double
         Check 'double-clicking the account collapses it and goes to All inboxes' ($null -eq (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -like '*, collapsed' -and (OpenFolder) -like 'All inboxes*') "$((Folder 'demo@example.com').Current.Name); open: $(OpenFolder)"
         Click (Folder 'demo@example.com') 'the account name' -Right
         Click (MenuItem 'Expand') 'account menu: Expand'
         Check 'right-click, Expand brings its folders back' ($null -ne (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -notlike '*collapsed*') (Folder 'demo@example.com').Current.Name
+        Check 'the account name stays put as it collapses and expands' ($accountRow -eq ((Folder 'demo@example.com').GetRuntimeId() -join '.')) 'its row was replaced'
 
         # Trusted senders: Always show from this sender loads the pictures now and whenever their mail opens; Stop trusting undoes it.
         Click (Folder 'All inboxes') 'All inboxes'
