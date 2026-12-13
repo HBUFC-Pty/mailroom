@@ -185,13 +185,15 @@ Ok(demo.Messages("sentitems").Single(m => m.Subject == "With a file") is var sen
 // window (here a stand-in that writes down what it was asked).
 var changes = new List<string>();
 Draft? drafted = null;
+var sending = false;
 var downloads = Path.Combine(Path.GetTempPath(), $"mailroom-downloads-{Guid.NewGuid():N}");
 var con = new Connector(demo, downloads, new(
     m => Task.FromResult((demo.Body(m.Id) ?? "", demo.Files(m.Id) ?? [])),
     (m, a) => Task.FromResult(a.Data!),
     (m, read, flag, to) => { changes.Add($"{m.Id} {read} {flag} {to}"); return Task.FromResult<string?>(null); },
-    (kind, m, from, fill) =>
+    (kind, m, from, fill, send) =>
     {
+        sending = send;
         drafted = fill(Compose.Start(kind, from?.Id ?? 1, "demo@example.com", m == null ? null
             : new Original($"{m.Sender} <sender@example.com>", "", "demo@example.com", "", m.Subject, m.Received, demo.Body(m.Id) ?? "", "<x@demo.example.com>")));
         return Task.FromResult<string?>(null);
@@ -207,7 +209,7 @@ Ok((string?)(await Rpc("initialize", new { protocolVersion = "2025-06-18" }))["r
     && (string?)(await Rpc("initialize", new { protocolVersion = "1999-01-01" }))["result"]!["protocolVersion"] == "2025-11-25", "connector: answers in Claude's MCP version, or its own newest");
 Ok(await con.Handle("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null
     && (int?)(await Rpc("resources/list"))["error"]!["code"] == -32601 && (await con.Handle("{nope"))!.Contains("-32700"), "connector: no answer to a notification, errors for an unknown method and for bad JSON");
-Ok((await Rpc("tools/list"))["result"]!["tools"]!.AsArray().Select(t => (string?)t!["name"]).SequenceEqual(["list_folders", "list_mail", "search_mail", "read_mail", "save_attachment", "change_mail", "draft_mail"]), "connector: lists its tools");
+Ok((await Rpc("tools/list"))["result"]!["tools"]!.AsArray().Select(t => (string?)t!["name"]).SequenceEqual(["list_folders", "list_mail", "search_mail", "read_mail", "save_attachment", "change_mail", "draft_mail", "send_mail"]), "connector: lists its tools");
 Ok((await Tool("list_folders", new { })).Contains("Sent Items  [folder: sentitems]"), "connector: folders with their ids");
 var unread = await Tool("list_mail", new { unread_only = true });
 Ok(unread.Split('\n').Count(l => l.StartsWith('[')) == 2 && unread.Contains("[demo1]") && unread.Contains("From: Weekly planning <sender@example.com> | Agenda for Monday | in demo@example.com"), "connector: unread mail across inboxes, with ids");
@@ -225,7 +227,7 @@ Ok(await Tool("change_mail", new { id = "demo4", action = "archive" }) == "Done:
     && changes.SequenceEqual(["demo4   archive", "demo4   sentitems", "demo2  True "]), "connector: archive, move and flag go to the window");
 Ok((await Tool("change_mail", new { id = "demo4", action = "move", folder = "g9:INBOX" })).StartsWith("ERROR For move") && (await Tool("change_mail", new { id = "demo4", action = "shred" })).StartsWith("ERROR action is one of"), "connector: no move to another account's folder, no unknown action");
 var opened = await Tool("draft_mail", new { mode = "reply", id = "demo1", text = "Thanks,\r\n\r\nSee you at <b>9</b>" });
-Ok(opened.Contains("Nothing is sent until the user presses Send") && drafted is { Subject: "RE: Agenda for Monday", To: "Weekly planning <sender@example.com>" }
+Ok(opened.Contains("Nothing is sent until the user presses Send") && !sending && drafted is { Subject: "RE: Agenda for Monday", To: "Weekly planning <sender@example.com>" }
     && drafted.Html.StartsWith("<div>Thanks,</div><div><br></div><div>See you at &lt;b&gt;9&lt;/b&gt;</div><div><br></div>") && drafted.Html.Contains("Three items for Monday"), "connector: a reply opens with Claude's text above the original");
 var attach = Path.Combine(Path.GetTempPath(), $"mailroom-attach-{Guid.NewGuid():N}.txt");
 File.WriteAllText(attach, "hi");
@@ -233,6 +235,13 @@ await Tool("draft_mail", new { to = "ana@club.example", subject = "Plan", text =
 Ok(drafted is { To: "ana@club.example", Subject: "Plan", Html: "<div>Here it is.</div>", InReplyTo: null } && drafted.Files!.Single() is { Name: var n, Data: [104, 105] } && n == Path.GetFileName(attach), "connector: new mail with a file from this PC");
 Ok((await Tool("draft_mail", new { text = "x", attach = new[] { "notes.txt" } })).StartsWith("ERROR attach takes full paths")
     && (await Tool("draft_mail", new { text = "x", from = "nobody@example.com" })).StartsWith("ERROR Mailroom has no account"), "connector: a file by full path only, from an account it has");
+var answered = await Tool("send_mail", new { mode = "reply", id = "demo1", text = "Thanks" });
+Ok(answered == "Sent as a reply to \"Agenda for Monday\". A copy is in Sent." && sending && drafted is { Subject: "RE: Agenda for Monday", InReplyTo: "<x@demo.example.com>" }
+    && drafted.Html.StartsWith("<html>") && drafted.Html.Contains("<div>Thanks</div>") && drafted.Text.StartsWith("Thanks") && drafted.Text.Contains("Three items for Monday"), "connector: send_mail sends a reply as a whole page, with a plain-text copy");
+Ok(await Tool("send_mail", new { to = "ana@club.example", subject = "Plan", text = "Here it is." }) == "Sent to ana@club.example: \"Plan\". A copy is in Sent."
+    && (await Tool("send_mail", new { to = "ana@club.example", text = "x" })).StartsWith("ERROR subject is needed"), "connector: new mail sends with a subject, not without");
+Ok(Compose.Check(new Draft(1, "ana@club.example", "", "", "Plan", "")) == null && Compose.Check(new Draft(1, "", "", "", "Plan", "")) == "Add who it goes to."
+    && Compose.Check(new Draft(1, "not an address", "", "", "Plan", ""))!.StartsWith("Check the addresses"), "compose: what stops a message going");
 File.Delete(attach);
 Directory.Delete(downloads, true);
 Ok(Connector.Text("<p>One &amp; two</p><p>Three<br>four</p><ul><li>a</li><li>b</li></ul>") == "One & two\n\nThree\nfour\n\n- a\n- b"

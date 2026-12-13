@@ -205,7 +205,7 @@ public sealed partial class ComposeWindow : Window
             await send(start with
             {
                 AccountId = from.Id, To = ToBox.Text, Cc = CcBox.Text, Bcc = BccBox.Text, Subject = SubjectBox.Text.Trim(), Text = text, Files = [.. files],
-                Html = $"<html><head><meta charset=\"utf-8\"></head><body><div style=\"font-family:'Segoe UI',Arial,sans-serif;font-size:14px\">{html}</div></body></html>",
+                Html = Compose.Page(html),
             });
             done = true;
             Close();

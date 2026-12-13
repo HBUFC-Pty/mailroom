@@ -33,6 +33,21 @@ public static class Compose
             InReplyTo: o.MessageId, References: $"{o.References} {o.MessageId}".Trim(), ThreadId: o.ThreadId);
     }
 
+    // The page a message is sent as: what was written, in the compose window's font.
+    public static string Page(string html) =>
+        $"<html><head><meta charset=\"utf-8\"></head><body><div style=\"font-family:'Segoe UI',Arial,sans-serif;font-size:14px\">{html}</div></body></html>";
+
+    // Why a message cannot be sent as it is, or null.
+    public static string? Check(Draft d)
+    {
+        int count;
+        try { count = Parse(d.To).Count + Parse(d.Cc).Count + Parse(d.Bcc).Count; }
+        catch (FormatException) { return "Check the addresses: each one looks like name@example.com, with ; between them."; }
+        if (count == 0) return "Add who it goes to.";
+        var size = (d.Files ?? []).Sum(f => f.Size);
+        return size > Files.MaxSend ? $"The files come to {Files.Size(size)}; Mailroom sends up to {Files.Size(Files.MaxSend)}." : null;
+    }
+
     // "a@x.example; Name <b@x.example>, c@x.example": ; or , between addresses. Throws FormatException on one that is not an address.
     public static List<MailAddress> Parse(string field)
     {
