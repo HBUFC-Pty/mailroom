@@ -32,7 +32,10 @@ foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetF
 }
 Start-Process $exe
 "Installed to $dest, with shortcuts on the desktop and in Startup."
-# The connector Claude starts (README: Claude). Unchanged files are not copied again, so a copy Claude has open is left alone;
-# a changed one cannot replace a running copy, so this says so instead of stopping Claude's.
+# The connector Claude starts (README: Claude). A copy Claude has open cannot be overwritten but can be renamed, so the old
+# files are moved aside and each Claude uses the new ones from its next start; the old ones go at a later install.
+Remove-Item (Join-Path $dest '*.old') -ErrorAction SilentlyContinue
+$stamp = [DateTime]::Now.Ticks
+Get-ChildItem $dest -Filter 'mailroom-connector.*' | Where-Object Extension -ne '.old' | Rename-Item -NewName { "$($_.Name).$stamp.old" }
 dotnet build (Join-Path $PSScriptRoot 'connector') -c Release -o $dest
-if ($LASTEXITCODE) { Write-Warning 'The connector for Claude was not updated, most likely because Claude has it open. Close Claude, then run this again.' }
+if ($LASTEXITCODE) { Write-Warning 'The connector for Claude did not build, so Claude will not find it when it next starts. Run this again.' }
