@@ -237,7 +237,8 @@ public sealed partial class MainWindow : Window
             rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, kind + (a.Collapsed ? " ▸" : " ▾"), Ui.Dot(a.Id), Account: a.Id, Hidden: a.Collapsed,
                 Speak: $"{a.Email}, {kind}{(a.Collapsed ? ", collapsed" : "")}"));
             if (a.Collapsed) continue;
-            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
+            // No count on Sent Items, as in Outlook: mail there is yours, and one sent to yourself is unread, which looked like mail not sent.
+            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Name == "Sent Items" ? 0 : f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
             rows.AddRange(folders.Where(f => !f.Hidden).Select(f => Row(f, 16)));
             // Hidden folders: one closed [hidden] row at the bottom; picking it opens or closes the group.
             var hidden = folders.Where(f => f.Hidden).ToList();
