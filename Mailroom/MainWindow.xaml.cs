@@ -31,6 +31,16 @@ public sealed class MsgItem(Msg m) : INotifyPropertyChanged
     public override string ToString() => M.ToString(); // what a screen reader says
 }
 
+// A row of the folder pane, changed in place the same way: a new count, or an account collapsing. A replaced row is taken
+// out and faded back in by the list, so an account's name would vanish and come back as it collapses.
+public sealed class FolderItem(FolderRow r) : INotifyPropertyChanged
+{
+    public FolderRow R { get; private set; } = r;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public void Set(FolderRow r) { if (R == r) return; R = r; PropertyChanged?.Invoke(this, new(nameof(R))); }
+    public override string ToString() => R.ToString(); // what a screen reader says
+}
+
 public static class Ui
 {
     static SolidColorBrush B(uint rgb) => new(ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
@@ -90,7 +100,7 @@ public sealed partial class MainWindow : Window
     int openIndex;
     ObservableCollection<MsgItem> shown = [];
     Msg? Picked => (MsgList.SelectedItem as MsgItem)?.M; // the message selected in the list
-    readonly ObservableCollection<FolderRow> folderRows = [];
+    readonly ObservableCollection<FolderItem> folderRows = [];
     string? reopen; // a message whose move failed, to open again once it is back in the list
     bool active; // the window is in front
     bool quitting; // Quit Mailroom, not the window's close button: the window really closes
@@ -222,8 +232,9 @@ public sealed partial class MainWindow : Window
         {
             var kind = GmailSync.Owns(a) ? "Google" : ImapSync.Owns(a) ? "IMAP" : demo ? "Demo" : "Microsoft 365";
             // An account row: double-click it (or right-click, Collapse) to fold its folders away. Hidden here means collapsed.
-            rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, a.Collapsed ? kind + " ▸" : kind, Ui.Dot(a.Id), Account: a.Id, Hidden: a.Collapsed,
-                Speak: a.Collapsed ? $"{a.Email}, {kind}, collapsed" : null));
+            // ▾ or ▸ always, so the name keeps its width (and is not cut shorter) when the account collapses.
+            rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, kind + (a.Collapsed ? " ▸" : " ▾"), Ui.Dot(a.Id), Account: a.Id, Hidden: a.Collapsed,
+                Speak: $"{a.Email}, {kind}{(a.Collapsed ? ", collapsed" : "")}"));
             if (a.Collapsed) continue;
             FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
             rows.AddRange(folders.Where(f => !f.Hidden).Select(f => Row(f, 16)));
@@ -239,8 +250,8 @@ public sealed partial class MainWindow : Window
         // inboxes, so the pane always shows what is open.
         if (folderId is null || !rows.Any(r => r.Id == folderId)) folderId = All;
         // Row by row, so a new unread count redraws that one row, not the whole pane.
-        Rows.Sync(folderRows, rows, r => r.Id ?? "account " + r.Name);
-        FolderList.SelectedItem = folderRows.FirstOrDefault(r => r.Id == folderId);
+        Rows.Sync(folderRows, rows.Select(r => new FolderItem(r)).ToList(), i => i.R.Id ?? "account " + i.R.Name, (row, now) => row.Set(now.R));
+        FolderList.SelectedItem = folderRows.FirstOrDefault(i => i.R.Id == folderId);
         LiveText.Text = demo ? "Demo mailbox" : $"{accounts.Count} account{(accounts.Count == 1 ? "" : "s")} connected";
         Ui.ManyAccounts = accounts.Count > 1;
         ShowList();
@@ -278,7 +289,7 @@ public sealed partial class MainWindow : Window
         var view = q != "" ? "?" + q : folderId;
         var items = (q != "" ? store.Search(q) : folderId == All ? store.Inbox() : folderId != null ? store.Messages(folderId) : [])
             .Select(m => pending.TryGetValue(m.Id, out var change) ? change(m) : m).OfType<Msg>().ToList();
-        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderRow r ? r.Title ?? r.Name : "";
+        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderItem { R: var r } ? r.Title ?? r.Name : "";
         auto = true;
         // Another folder or search starts a fresh list at the top; the same one is updated row by row, so it keeps its scroll position.
         var rows = items.Select(m => new MsgItem(m)).ToList();
@@ -439,17 +450,17 @@ public sealed partial class MainWindow : Window
     void FolderList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (refreshing) return;
-        if (FolderList.SelectedItem is not FolderRow { Id: { } id })
+        if (FolderList.SelectedItem is not FolderItem { R: { Id: { } id } picked })
         {
             // An account name is a heading, not a folder: keep the folder that was open.
             refreshing = true;
-            FolderList.SelectedItem = folderRows.FirstOrDefault(r => r.Id == folderId);
+            FolderList.SelectedItem = folderRows.FirstOrDefault(i => i.R.Id == folderId);
             refreshing = false;
             return;
         }
         if (id.StartsWith("hidden:"))
         {
-            var account = ((FolderRow)FolderList.SelectedItem).Account;
+            var account = picked.Account;
             if (!openHidden.Remove(account)) openHidden.Add(account);
             DispatcherQueue.TryEnqueue(Refresh); // not inline: the pane is in the middle of its own selection change
             return;
@@ -462,7 +473,7 @@ public sealed partial class MainWindow : Window
     // On an account: Collapse or Expand, as a double-click does.
     void FolderList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
     {
-        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderRow row) return;
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderItem { R: var row }) return;
         MenuFlyoutItem item;
         if (row.Header) item = new() { Text = row.Hidden ? "Expand" : "Collapse", Icon = new FontIcon { Glyph = row.Hidden ? "\uE70D" : "\uE70E" } };
         else if (row.Id is { } id && id != All && row.Name != "Inbox" && !id.StartsWith("hidden:"))
@@ -487,7 +498,7 @@ public sealed partial class MainWindow : Window
     // Double-click an account to collapse or expand its folders.
     void FolderList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderRow { Header: true } row) return;
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderItem { R: { Header: true } row }) return;
         store.CollapseAccount(row.Account, !row.Hidden);
         Refresh();
     }

@@ -137,12 +137,13 @@
                         <TextBlock Text="Unified" Margin="16,0,12,6" FontSize="12" FontWeight="SemiBold" Foreground="#9D9D9D" />
                         <ListView x:Name="FolderList" Grid.Row="1" ItemContainerStyle="{StaticResource Row}" SelectionChanged="FolderList_SelectionChanged" ContextRequested="FolderList_ContextRequested" DoubleTapped="FolderList_DoubleTapped" AutomationProperties.Name="Folders">
                             <ListView.ItemTemplate>
-                                <DataTemplate x:DataType="local:FolderRow">
-                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Padding="{x:Bind Pad}">
-                                        <Ellipse Width="8" Height="8" Fill="{x:Bind Dot}" Visibility="{x:Bind local:Ui.Shown(Dot)}" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" FontSize="13" FontWeight="{x:Bind local:Ui.Bold(Header)}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{x:Bind Kind}" FontSize="12" Foreground="#9D9D9D" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{x:Bind Count}" FontSize="12" Foreground="#60CDFF" VerticalAlignment="Center" />
+                                <!-- OneWay: a row changes in place when its count changes or its account collapses (FolderItem). -->
+                                <DataTemplate x:DataType="local:FolderItem">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Padding="{x:Bind R.Pad, Mode=OneWay}">
+                                        <Ellipse Width="8" Height="8" Fill="{x:Bind R.Dot, Mode=OneWay}" Visibility="{x:Bind local:Ui.Shown(R.Dot), Mode=OneWay}" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind R.Name, Mode=OneWay}" FontSize="13" FontWeight="{x:Bind local:Ui.Bold(R.Header), Mode=OneWay}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" Text="{x:Bind R.Kind, Mode=OneWay}" FontSize="12" Foreground="#9D9D9D" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" Text="{x:Bind R.Count, Mode=OneWay}" FontSize="12" Foreground="#60CDFF" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
