@@ -65,6 +65,13 @@ Ok(s.Folders(2).Single(f => f.Id == "g2:Label_1") is { Hidden: true, Name: "Club
 s.HideFolder("g2:Label_1", false);
 Ok(!s.Folders(2).Any(f => f.Hidden), "hidden folder shown again");
 
+// A collapsed account is this PC's own too: it stays collapsed when the account signs in again.
+s.CollapseAccount(2, true);
+s.AddAccount("g@example.com", "google:g@example.com");
+Ok(s.Accounts() is [{ Collapsed: false }, { Id: 2, Collapsed: true }], "collapsed account stays collapsed through a sign-in");
+s.CollapseAccount(2, false);
+Ok(!s.Accounts().Any(a => a.Collapsed), "collapsed account expanded again");
+
 // Sender addresses, for trusted senders: from Graph's from, from Gmail's From, and looked up later for older mail.
 Ok(s.Messages("inbox").Single(m => m.Id == "demo1").SenderEmail == "sender@example.com", "graph from address stored");
 s.SaveCopies(2, [("m3", ["g2:INBOX", "g2:Label_1"], G("Fixtures", false) with { SenderEmail = "coach@club.example" })]);

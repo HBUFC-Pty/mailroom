@@ -135,7 +135,7 @@
                 <Border Grid.Column="1" CornerRadius="8" Background="#C71C1C20" Padding="4,12">
                     <Grid RowDefinitions="Auto,*,Auto">
                         <TextBlock Text="Unified" Margin="16,0,12,6" FontSize="12" FontWeight="SemiBold" Foreground="#9D9D9D" />
-                        <ListView x:Name="FolderList" Grid.Row="1" ItemContainerStyle="{StaticResource Row}" SelectionChanged="FolderList_SelectionChanged" ContextRequested="FolderList_ContextRequested" AutomationProperties.Name="Folders">
+                        <ListView x:Name="FolderList" Grid.Row="1" ItemContainerStyle="{StaticResource Row}" SelectionChanged="FolderList_SelectionChanged" ContextRequested="FolderList_ContextRequested" DoubleTapped="FolderList_DoubleTapped" AutomationProperties.Name="Folders">
                             <ListView.ItemTemplate>
                                 <DataTemplate x:DataType="local:FolderRow">
                                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Padding="{x:Bind Pad}">

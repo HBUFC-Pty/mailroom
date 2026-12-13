@@ -220,7 +220,11 @@ public sealed partial class MainWindow : Window
         var rows = new List<FolderRow> { new(All, "All inboxes", Num(accounts.SelectMany(x => x.Folders).Where(f => f.Name == "Inbox").Sum(f => f.Unread)), new(0)) };
         foreach (var (a, folders) in accounts)
         {
-            rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, GmailSync.Owns(a) ? "Google" : ImapSync.Owns(a) ? "IMAP" : demo ? "Demo" : "Microsoft 365", Ui.Dot(a.Id)));
+            var kind = GmailSync.Owns(a) ? "Google" : ImapSync.Owns(a) ? "IMAP" : demo ? "Demo" : "Microsoft 365";
+            // An account row: double-click it (or right-click, Collapse) to fold its folders away. Hidden here means collapsed.
+            rows.Add(new(null, a.Email, "", new(0, 16, 0, 2), true, a.Collapsed ? kind + " ▸" : kind, Ui.Dot(a.Id), Account: a.Id, Hidden: a.Collapsed,
+                Speak: a.Collapsed ? $"{a.Email}, {kind}, collapsed" : null));
+            if (a.Collapsed) continue;
             FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
             rows.AddRange(folders.Where(f => !f.Hidden).Select(f => Row(f, 16)));
             // Hidden folders: one closed [hidden] row at the bottom; picking it opens or closes the group.
@@ -231,7 +235,9 @@ public sealed partial class MainWindow : Window
                 Speak: $"[hidden], {hidden.Count} folder{(hidden.Count == 1 ? "" : "s")}, {(open ? "open" : "closed")}"));
             if (open) rows.AddRange(hidden.Select(f => Row(f, 32)));
         }
-        folderId ??= All;
+        // The open folder has left the pane (its account collapsed, its [hidden] group closed, or it was deleted): back to All
+        // inboxes, so the pane always shows what is open.
+        if (folderId is null || !rows.Any(r => r.Id == folderId)) folderId = All;
         // Row by row, so a new unread count redraws that one row, not the whole pane.
         Rows.Sync(folderRows, rows, r => r.Id ?? "account " + r.Name);
         FolderList.SelectedItem = folderRows.FirstOrDefault(r => r.Id == folderId);
@@ -445,8 +451,6 @@ public sealed partial class MainWindow : Window
         {
             var account = ((FolderRow)FolderList.SelectedItem).Account;
             if (!openHidden.Remove(account)) openHidden.Add(account);
-            // Closing the group around the open folder goes back to All inboxes, so the pane always shows what is open.
-            else if (folderRows.Any(r => r.Id == folderId && r.Hidden)) folderId = All;
             DispatcherQueue.TryEnqueue(Refresh); // not inline: the pane is in the middle of its own selection change
             return;
         }
@@ -455,20 +459,37 @@ public sealed partial class MainWindow : Window
     }
 
     // Right-click (or the menu key) on a folder: Hide folder, or Show folder for one in [hidden]. Inbox stays.
+    // On an account: Collapse or Expand, as a double-click does.
     void FolderList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
     {
-        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderRow { Id: { } id, Header: false, Name: not "Inbox" } row || id == All || id.StartsWith("hidden:")) return;
-        var item = new MenuFlyoutItem { Text = row.Hidden ? "Show folder" : "Hide folder", Icon = new FontIcon { Glyph = row.Hidden ? "" : "" } };
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderRow row) return;
+        MenuFlyoutItem item;
+        if (row.Header) item = new() { Text = row.Hidden ? "Expand" : "Collapse", Icon = new FontIcon { Glyph = row.Hidden ? "\uE70D" : "\uE70E" } };
+        else if (row.Id is { } id && id != All && row.Name != "Inbox" && !id.StartsWith("hidden:"))
+            item = new() { Text = row.Hidden ? "Show folder" : "Hide folder", Icon = new FontIcon { Glyph = row.Hidden ? "\uE890" : "\uED1A" } };
+        else return;
         item.Click += (_, _) =>
         {
-            store.HideFolder(id, !row.Hidden);
-            if (!row.Hidden && id == folderId) openHidden.Add(row.Account); // hiding the open folder: it stays in view, in [hidden]
+            if (row.Header) store.CollapseAccount(row.Account, !row.Hidden);
+            else
+            {
+                store.HideFolder(row.Id!, !row.Hidden);
+                if (!row.Hidden && row.Id == folderId) openHidden.Add(row.Account); // hiding the open folder: it stays in view, in [hidden]
+            }
             Refresh();
         };
         var menu = new MenuFlyout { Items = { item } };
         var at = (FrameworkElement)e.OriginalSource;
         if (e.TryGetPosition(at, out var p)) menu.ShowAt(at, p); else menu.ShowAt(at);
         e.Handled = true;
+    }
+
+    // Double-click an account to collapse or expand its folders.
+    void FolderList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FolderRow { Header: true } row) return;
+        store.CollapseAccount(row.Account, !row.Hidden);
+        Refresh();
     }
 
     void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e) => ShowList();

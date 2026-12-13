@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Mailroom;
 
-public record Account(long Id, string Email, string HomeId);
+public record Account(long Id, string Email, string HomeId, bool Collapsed = false);
 public record Folder(string Id, long AccountId, string Name, int Unread, bool Hidden = false);
 // Sender is the name shown; SenderEmail the From address ("" for mail stored before addresses were kept).
 public record Msg(string Id, string Sender, string Subject, string Preview, DateTimeOffset Received, bool IsRead, long AccountId = 0, bool IsFlagged = false, string FolderId = "",
@@ -67,6 +67,7 @@ public sealed class Store
         AddColumn("messages", "files", "TEXT");
         // ponytail: added columns stand in for schema versions; a version table when a change is more than a new column
         AddColumn("accounts", "cursor", "TEXT");
+        AddColumn("accounts", "collapsed", "INTEGER NOT NULL DEFAULT 0");
         if (AddColumn("messages", "flagged", "INTEGER NOT NULL DEFAULT 0"))
             // Starred Gmail mail stored before this column: every copy of a message that has a Starred copy.
             Exec("UPDATE messages SET flagged = 1 WHERE substr(id, instr(id, '/') + 1) IN (SELECT substr(id, instr(id, '/') + 1) FROM messages WHERE folder_id GLOB 'g[0-9]*:STARRED')");
@@ -80,7 +81,10 @@ public sealed class Store
     }
 
     public List<Account> Accounts() =>
-        Query("SELECT id, email, home_id FROM accounts ORDER BY id", r => new Account(r.GetInt64(0), r.GetString(1), r.GetString(2)));
+        Query("SELECT id, email, home_id, collapsed FROM accounts ORDER BY id", r => new Account(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetInt64(3) != 0));
+
+    // A collapsed account shows only its name in the folder pane. Only this PC knows.
+    public void CollapseAccount(long accountId, bool collapse) => Exec("UPDATE accounts SET collapsed=$a WHERE id=$b", collapse ? 1 : 0, accountId);
 
     public void AddAccount(string email, string homeId) =>
         Exec("INSERT INTO accounts(email, home_id) VALUES($a, $b) ON CONFLICT(home_id) DO UPDATE SET email=$a", email, homeId);

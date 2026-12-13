@@ -161,7 +161,8 @@ function Front {
 }
 # -Watch: instead of waiting, films the rows below the one clicked and the folder pane for 1.5 s; $moved then holds how
 # many times each changed from one frame to the next. -Right: a right-click. -Quick: the next click comes 150 ms later.
-function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick) {
+# -Double: a double-click.
+function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick, [switch]$Double) {
     if ($null -eq $el) { throw "Not on screen: $what" }
     $r = $el.Current.BoundingRectangle
     if ($r.IsEmpty) { throw "Not visible, so not clicked: $what" }
@@ -177,6 +178,7 @@ function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick) {
     [Input]::SetCursorPos($p.X, $p.Y) | Out-Null
     $down, $up = if ($Right) { 8, 16 } else { 2, 4 }
     [Input]::mouse_event($down, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 70; [Input]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero)
+    if ($Double) { Start-Sleep -Milliseconds 50; [Input]::mouse_event($down, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 70; [Input]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero) }
     if ($Watch) { $script:moved = [Frames]::Changes($hwnd, $areas, 1500, $FramesTo) } else { Start-Sleep -Milliseconds $(if ($Quick) { 150 } else { 900 }) }
 }
 function Key($vk) {
@@ -357,6 +359,14 @@ $tests = [ordered]@{
         Click (Folder 'Drafts') 'Drafts' -Right
         Click (MenuItem 'Show folder') 'folder menu: Show folder'
         Check 'Show folder puts it back, and [hidden] goes' ($null -ne (Folder 'Drafts') -and $null -eq (HiddenRow)) ''
+
+        # Collapsing an account: double-click its name and its folders go, along with the open one; right-click, Expand brings them back.
+        Click (Folder 'Archive') 'Archive'
+        Click (Folder 'demo@example.com') 'the account name' -Double
+        Check 'double-clicking the account collapses it and goes to All inboxes' ($null -eq (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -like '*, collapsed' -and (OpenFolder) -like 'All inboxes*') "$((Folder 'demo@example.com').Current.Name); open: $(OpenFolder)"
+        Click (Folder 'demo@example.com') 'the account name' -Right
+        Click (MenuItem 'Expand') 'account menu: Expand'
+        Check 'right-click, Expand brings its folders back' ($null -ne (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -notlike '*collapsed*') (Folder 'demo@example.com').Current.Name
 
         # Trusted senders: Always show from this sender loads the pictures now and whenever their mail opens; Stop trusting undoes it.
         Click (Folder 'All inboxes') 'All inboxes'
