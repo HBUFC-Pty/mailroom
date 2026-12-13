@@ -109,6 +109,7 @@ public sealed partial class MainWindow : Window
     // Changes on their way to the server, shown in the list until the server's answer is stored. null = gone from this view.
     readonly Dictionary<string, Func<Msg, Msg?>> pending = [];
     string? upToDate; DateTime upAt; // the last "up to date at" news in the status bar, and when it came
+    Microsoft.UI.Dispatching.DispatcherQueueTimer? ticker; // counts that news's "(x seconds ago)" up
 
     public MainWindow(Store store, bool demo)
     {
@@ -235,12 +236,13 @@ public sealed partial class MainWindow : Window
         return n < 60 ? $" ({n} second{(n == 1 ? "" : "s")} ago)" : $" ({n / 60} minute{(n / 60 == 1 ? "" : "s")} ago)";
     }
 
+    // Kept in a field: a timer that only a local holds can be collected, and then it stops (the count stood still without this).
     void Ticker()
     {
-        var t = DispatcherQueue.CreateTimer();
-        t.Interval = TimeSpan.FromSeconds(1);
-        t.Tick += (_, _) => { if (upToDate != null && StatusText.Text.StartsWith(upToDate)) StatusText.Text = upToDate + Ago(); };
-        t.Start();
+        ticker = DispatcherQueue.CreateTimer();
+        ticker.Interval = TimeSpan.FromSeconds(1);
+        ticker.Tick += (_, _) => { if (upToDate != null && StatusText.Text.StartsWith(upToDate)) StatusText.Text = upToDate + Ago(); };
+        ticker.Start();
     }
 
     static void OpenOutside(string uri)
