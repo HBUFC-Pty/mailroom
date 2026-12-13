@@ -22,6 +22,13 @@
                 <Setter Property="MinHeight" Value="32" />
                 <Setter Property="Padding" Value="10,0" />
             </Style>
+            <Style x:Key="Order" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="Padding" Value="6,2" />
+                <Setter Property="FontSize" Value="12" />
+            </Style>
             <Style x:Key="Row" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                 <Setter Property="MinHeight" Value="32" />
             </Style>
@@ -168,7 +175,11 @@
                     <Grid RowDefinitions="Auto,*">
                         <Grid Padding="14,14,14,10" ColumnDefinitions="*,Auto" BorderBrush="#2B2B2B" BorderThickness="0,0,0,1">
                             <TextBlock x:Name="ListTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="Newest first" Margin="8,0,0,0" FontSize="12" Foreground="#9D9D9D" VerticalAlignment="Bottom" />
+                            <!-- The list's order: newest first, or unread mail on top (OrderLook shows which). -->
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,-6,-2" VerticalAlignment="Bottom">
+                                <Button x:Name="NewestButton" Style="{StaticResource Order}" Content="Newest first" Click="Order_Click" />
+                                <Button x:Name="UnreadButton" Style="{StaticResource Order}" Content="Unread" Click="Order_Click" />
+                            </StackPanel>
                         </Grid>
                         <ListView x:Name="MsgList" Grid.Row="1" ItemContainerStyle="{StaticResource MsgRow}" SelectionChanged="MsgList_SelectionChanged" AutomationProperties.Name="Messages">
                             <ListView.ItemTemplate>
