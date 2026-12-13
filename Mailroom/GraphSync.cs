@@ -102,6 +102,19 @@ public sealed class GraphSync
         return html;
     }
 
+    // How to leave the list a message came from (Unsubscribe.Ways): one small call when it is first opened, saved so it is asked once.
+    // Graph has internet headers only on mail that came in from outside, which is all a list sends.
+    public async Task<string> UnsubAsync(string msgId)
+    {
+        using var d = await CallAsync(await TokenAsync(store.AccountOf(msgId)), $"me/messages/{Uri.EscapeDataString(msgId)}?$select=internetMessageHeaders", default);
+        string? H(string name) => d.RootElement.TryGetProperty("internetMessageHeaders", out var hs) && hs.ValueKind == JsonValueKind.Array
+            ? hs.EnumerateArray().Where(h => h.GetProperty("name").GetString()!.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(h => h.GetProperty("value").GetString()).FirstOrDefault()
+            : null;
+        var ways = Unsubscribe.Ways(H("List-Unsubscribe"), H("List-Unsubscribe-Post"));
+        store.SetUnsub(msgId, ways);
+        return ways;
+    }
+
     // One change to one message: read state, flag, or a move to "deleteditems", "archive" or a folder id.
     // Graph answers with the message as it is now, which goes straight into the store.
     public async Task ChangeAsync(Msg m, bool? read, bool? flag, string? to)

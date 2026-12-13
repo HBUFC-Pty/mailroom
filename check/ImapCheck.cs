@@ -63,7 +63,10 @@ static class ImapCheck
         await other.Inbox.AppendAsync(Mail("Ünïcode Sender <u@club.example>", "Ümlaut subject", "Grüße"), MessageFlags.Seen, now.AddHours(-1));
         var club = await root.CreateAsync("Club", true);
         var fixtures = await club!.CreateAsync("Fixtures", true);
-        await fixtures!.AppendAsync(Mail("League <league@club.example>", "Fixtures for May", "Saturday 10:00"), MessageFlags.None, now.AddHours(-4));
+        var leagueMail = Mail("League <league@club.example>", "Fixtures for May", "Saturday 10:00");
+        leagueMail.Headers.Add("List-Unsubscribe", "<mailto:leave@club.example>, <https://league.example.com/u/7>");
+        leagueMail.Headers.Add("List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+        await fixtures!.AppendAsync(leagueMail, MessageFlags.None, now.AddHours(-4));
 
         // Signing in: a wrong password and an unknown server are refused with a reason, the right one adds the account.
         async Task<string> Refused(ImapSync.Login l)
@@ -101,6 +104,10 @@ static class ImapCheck
             "imap: body and its file, the picture in the text left out");
         Ok((await imap.FileAsync(quote.Id, s.Files(quote.Id)![0])).SequenceEqual(pdf), "imap: file downloads byte for byte");
         Ok((await imap.BodyAsync(In("Training moved").Id)).StartsWith("<pre") , "imap: plain text mail shown as text");
+        var league = In("Fixtures for May", "Club/Fixtures").Id;
+        Ok(await imap.UnsubAsync(league) == "POST https://league.example.com/u/7\nmailto:leave@club.example\nhttps://league.example.com/u/7" && s.Unsub(league)!.StartsWith("POST ")
+            && await imap.UnsubAsync(In("Training moved").Id) == "" && !(await There(fixtures!, "Fixtures for May")).Flags!.Value.HasFlag(MessageFlags.Seen),
+            "imap: a list's unsubscribe headers, read without marking it read");
         async Task<IMessageSummary> There(IMailFolder f, string subject)
         {
             await f.OpenAsync(FolderAccess.ReadOnly);

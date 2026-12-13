@@ -269,6 +269,15 @@ public sealed class GmailSync
 
     static string Key(string msgId) => msgId[(msgId.LastIndexOf('/') + 1)..];
 
+    // How to leave the list a message came from (Unsubscribe.Ways): one small call when it is first opened, saved so it is asked once.
+    public async Task<string> UnsubAsync(string msgId)
+    {
+        using var d = await CallAsync(await TokenAsync(store.AccountOf(msgId).Email), $"messages/{Key(msgId)}?format=metadata&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post", default);
+        var ways = Unsubscribe.Ways(Header(d.RootElement, "List-Unsubscribe"), Header(d.RootElement, "List-Unsubscribe-Post"));
+        store.SetUnsub(msgId, ways);
+        return ways;
+    }
+
     // The From address of mail stored before Mailroom kept addresses: one small call, saved so it is asked once.
     public async Task<string> SenderEmailAsync(Msg m)
     {

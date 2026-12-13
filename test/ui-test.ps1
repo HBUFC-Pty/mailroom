@@ -3,7 +3,7 @@ Clicks through Mailroom's demo mailbox the way a person does, with real mouse cl
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending, answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
-a sender, attachments (saved through the Windows save box, attached through the open box, forwarded), and closing the
+a sender, leaving a mailing list with Unsubscribe, attachments (saved through the Windows save box, attached through the open box, forwarded), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
 times: with changes
 going through; with every change failing (--demo-offline), where what was shown must come back and a failed send keeps
@@ -323,6 +323,16 @@ $tests = [ordered]@{
         Click (Folder 'Archive') 'Archive folder'
         Check 'Archive folder holds the archived and moved mail' ($null -ne (Row $pitch) -and $null -ne (Row $news)) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
 
+        # Unsubscribing: the newsletter's list is left by email, which the demo files in Sent Items (checked there below).
+        Click (Row $pitch) $pitch
+        Check 'mail from no list offers no Unsubscribe' ($null -eq (Named 'Unsubscribe from this list')) ''
+        Click (Row $news) $news
+        Click (Named 'Unsubscribe from this list') 'Unsubscribe'
+        Check 'Unsubscribe says what it will do first' (Says 'Mailroom sends an email to unsubscribe@example.com') ((Texts | Where-Object { $_ -like 'Mailroom*' }) -join ' | ')
+        Click (Named 'Unsubscribe') 'the box: Unsubscribe'
+        for ($i = 0; $i -lt 10 -and -not (Named 'Unsubscribed from this list'); $i++) { Start-Sleep -Milliseconds 300 }
+        Check 'then the button says it is done' ($null -ne (Named 'Unsubscribed from this list')) ((Buttons | Where-Object { $_ -like 'Unsub*' }) -join ' | ')
+
         # Writing mail: a new message typed and sent, then an answer and a forward opened and closed.
         Click (Named 'New mail') 'New mail'
         Check 'New mail opens a compose window' (Compose 'New message') ''
@@ -337,6 +347,7 @@ $tests = [ordered]@{
         Main
         Click (Folder 'Sent Items') 'Sent Items'
         Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        Check 'so is the email that left the newsletter list' ($null -ne (Row 'To: unsubscribe@example.com, Unsubscribe')) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
 
         Click (Folder 'Archive') 'Archive folder'
         Click (Row $pitch) 'a message to answer'

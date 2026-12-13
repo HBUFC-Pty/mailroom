@@ -145,6 +145,15 @@ public sealed class ImapSync(Store store, string? dir = null)
     public async Task<string> BodyAsync(string msgId) =>
         store.Body(msgId) ?? SaveBody(msgId, await With(store.AccountOf(msgId), c => Get(c, msgId)));
 
+    // How to leave the list a message came from (Unsubscribe.Ways): its headers alone, when it is first opened, saved so they are asked once.
+    public async Task<string> UnsubAsync(string msgId)
+    {
+        var h = await With(store.AccountOf(msgId), async c => await (await Open(c, msgId)).GetHeadersAsync(new UniqueId(Uid(msgId)))); // BODY.PEEK
+        var ways = Unsubscribe.Ways(h["List-Unsubscribe"], h["List-Unsubscribe-Post"]);
+        store.SetUnsub(msgId, ways);
+        return ways;
+    }
+
     // The text of new Inbox mail, fetched before it is opened so it shows at once: up to 10 a pass. As the whole message comes
     // down, mail over 2 MB (big files) waits to be opened; it is remembered here so its size is asked once.
     public async Task PrefetchAsync(Account a)
