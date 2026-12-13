@@ -301,6 +301,10 @@ public sealed class Store
         using var doc = JsonDocument.Parse(page);
         ApplyDelta("inbox", doc.RootElement);
         SaveBody("demo1", "<p>Hi all,</p><p>Three items for Monday:</p><ol><li>Fixtures list</li><li>Kit order</li><li>The new booking page</li></ol><p>See you at 9.</p><img src=\"https://example.com/tracker.png\" alt=\"Remote picture (blocked)\">");
+        // A receipt with a dark design of its own, as big senders send: the dark reading pane shows it in that design (MailLook).
+        SaveBody("demo2", "<style>.card{background:#f2f2f2;color:#111;padding:16px 24px}.big{font-size:28px;font-weight:700}"
+            + "@media (prefers-color-scheme: dark){.card{background:#1f1f1f!important;color:#fff!important}}</style>"
+            + "<div class=card><p class=big>Your booking is confirmed</p><p>Thanks for booking. Your reference is DEMO-1042.</p></div>");
         Attachment Pdf(string name, string text) { var b = DemoPdf(text); return new("2", name, "application/pdf", b.Length, b); }
         SaveFiles("demo3", [Pdf("Quote 40 training tops.pdf", "Quote: 40 training tops")]);
         SaveFiles("demo6", [Pdf("Receipt 2026-118.pdf", "Receipt for invoice 2026-118: paid")]);

@@ -284,6 +284,15 @@ Ok(Connector.Text("<p>One &amp; two</p><p>Three<br>four</p><ul><li>a</li><li>b</
     && Connector.Text("<pre style=\"white-space:pre-wrap\">line 1\n\n\n\nline  2 &lt;ok&gt;</pre>") == "line 1\n\nline 2 <ok>"
     && Connector.Text("<style>p{color:red}</style><p>Hi</p>") == "Hi", "connector: mail as text, lists, links and plain text kept readable");
 
+// Dark reading pane: mail with its own dark design shows in it, with its colour-scheme rules settled for the look; other mail is inverted.
+const string designed = "<style>.top{background:#fff}@media (prefers-color-scheme: dark){.top{background:#292929}}@media screen and (prefers-color-scheme:light){.x{color:#000}}</style><div class=top>Hi</div>";
+Ok(MailLook.Class(designed, light: false) == "own" && MailLook.Fit(designed, light: false).Contains("@media (min-width:0px){.top{background:#292929}}")
+    && MailLook.Fit(designed, light: false).Contains("@media screen and (max-width:0px){.x")
+    && MailLook.Class(designed, light: true) == "" && MailLook.Fit(designed, light: true).Contains("@media (max-width:0px){.top")
+    && MailLook.Class("<p>Plain mail</p>", light: false) == "inv" && MailLook.Fit("<p>Plain mail</p>", light: false) == "<p>Plain mail</p>"
+    && MailLook.Class("<style>@media (prefers-color-scheme: light){p{color:#000}}</style>", light: false) == "inv"
+    && MailLook.Fit(new string('x', 2_000_000), light: false).StartsWith("<p>This message is too large"), "dark pane: own dark design, else inverted; colour-scheme rules settled");
+
 // Unsubscribe: the ways a list offers, best first; one click only with its Post header, https and a host name.
 const string listHeader = "<https://news.example.com/u?id=7>, <mailto:leave@club.example?subject=Remove%20me&body=a+b>";
 Ok(Unsubscribe.Ways(listHeader, "List-Unsubscribe=One-Click") == "POST https://news.example.com/u?id=7\nmailto:leave@club.example?subject=Remove%20me&body=a+b\nhttps://news.example.com/u?id=7"
