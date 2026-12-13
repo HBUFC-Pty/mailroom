@@ -25,11 +25,12 @@ def app_icon(size):
     mask = Image.new("L", (s, s), 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, s - 1, s - 1], radius=round(s * 0.22), fill=255)
     img.paste(grad, (0, 0), mask)
-    # Envelope from the mockup's 24-unit icon (rect 3,5 18x14 rx2, flap 3,7 -> 12,13 -> 21,7), scaled into the middle 70%.
-    u = s * 0.70 / 18
+    # Envelope from the mockup's 24-unit icon (rect 3,5 18x14 rx2, flap 3,7 -> 12,13 -> 21,7), 86% of the width: the navy
+    # tile all but disappears on a dark taskbar, so the envelope is what has to look as big as the other apps' icons.
+    u = s * 0.86 / 18
     ox, oy = (s - 18 * u) / 2 - 3 * u, (s - 14 * u) / 2 - 5 * u
     p = lambda x, y: (ox + x * u, oy + y * u)
-    w = max(round(s * (0.075 if size <= 24 else 0.06)), K)  # thicker lines when small so they survive scaling
+    w = max(round(s * (0.09 if size <= 24 else 0.075)), K)  # thicker lines when small so they survive scaling
     d.rounded_rectangle([p(3, 5), p(21, 19)], radius=round(2 * u), outline=BLUE, width=w)
     d.line([p(3.6, 7), p(12, 13), p(20.4, 7)], fill=BLUE, width=w, joint="curve")
     return img.resize((size, size), Image.LANCZOS)
