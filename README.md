@@ -155,6 +155,8 @@ Mail bodies are shown with scripts off and every remote load blocked, so trackin
 
 Right-click a folder and choose Hide folder to move it into the [hidden] group at the bottom of its account, closed until you pick it. Only Mailroom changes: Gmail keeps the label where it was. Right-click a hidden folder and choose Show folder to put it back. Inbox can't be hidden.
 
+Double-click an account's name to collapse it to that one line, and again to open it. Right-click it for Collapse or Expand. Mailroom remembers which accounts are collapsed, and their Inbox still shows in All inboxes.
+
 ## Signing in to Gmail
 
 Sign-in uses a **Mailroom** Google Cloud project made 11 December 2026 under our Google Workspace organisation. Its sign-in is **Internal**, so only that organisation's Google accounts can use it and Google never asks to review it. It can read, label, star, trash and send mail (`gmail.modify`), but not delete mail for good. An account that signed in while Mailroom was read-only (`gmail.readonly`) needs Add account, Gmail once more before the buttons work; the status bar says so. Setup, in case it needs making again:
