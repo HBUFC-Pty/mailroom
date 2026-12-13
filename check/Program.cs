@@ -35,6 +35,9 @@ var d2 = s.Messages("inbox").Single(m => m.Id == "demo2");
 Ok(d2.IsRead && d2.IsFlagged && d2.FolderId == "inbox" && d2.Subject == "Your booking is confirmed", "read and flag from a change answer");
 s.ApplyOne("deleteditems", """{"id":"demo2","flag":null}""");
 Ok(s.Messages("deleteditems").Single().IsFlagged && s.Messages("inbox").All(m => m.Id != "demo2"), "delete moves it, flag kept");
+var noPref = s.Pref("order");
+s.SetPref("order", "unread"); s.SetPref("order", "newest");
+Ok(noPref == null && s.Pref("order") == "newest", "a choice is kept, the last one wins");
 
 s.SaveFolders(1, [("inbox", "Inbox")]);
 Ok(s.Folders(1).Count == 1 && s.Messages("archive").Count == 0, "deleted folder drops its mail");

@@ -65,6 +65,7 @@ public sealed class Store
                 INSERT INTO msg_fts(msg_fts, rowid, sender, subject, preview) VALUES ('delete', old.n, old.sender, old.subject, old.preview);
                 INSERT INTO msg_fts(rowid, sender, subject, preview) VALUES (new.n, new.sender, new.subject, new.preview); END;
             CREATE TABLE IF NOT EXISTS trusted(address TEXT PRIMARY KEY COLLATE NOCASE);
+            CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """);
         AddColumn("folders", "hidden", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("messages", "sender_email", "TEXT");
@@ -141,6 +142,11 @@ public sealed class Store
 
     public void Trust(string address, bool trust) =>
         Exec(trust ? "INSERT OR IGNORE INTO trusted(address) VALUES($a)" : "DELETE FROM trusted WHERE address=$a", address);
+
+    // Choices kept between starts, such as the message list's order.
+    public string? Pref(string key) => Query("SELECT value FROM prefs WHERE key=$a", r => r.GetString(0), key).SingleOrDefault();
+
+    public void SetPref(string key, string value) => Exec("INSERT OR REPLACE INTO prefs(key, value) VALUES($a, $b)", key, value);
 
     // Every copy of message $b in its account (Gmail keeps one row per label).
     const string Copies = """

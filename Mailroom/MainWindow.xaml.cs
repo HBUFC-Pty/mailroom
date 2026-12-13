@@ -16,7 +16,7 @@ using Windows.UI.Text;
 
 namespace Mailroom;
 
-public sealed record FolderRow(string? Id, string Name, string Count, Thickness Pad, bool Header = false, string Kind = "", Brush? Dot = null, string? Title = null,
+public sealed record FolderRow(string? Id, string Name, string Count, Thickness Pad, bool Header = false, string Kind = "", Brush? Dot = null,
     long Account = 0, bool Hidden = false, string? Speak = null)
 {
     public override string ToString() => Speak ?? Name + (Kind != "" ? ", " + Kind : "") + (Count != "" ? $", {Count} unread" : ""); // what a screen reader says
@@ -108,6 +108,8 @@ public sealed partial class MainWindow : Window
     HashSet<string> seen = []; // Inbox messages that were there when Mailroom was last in front
     // Changes on their way to the server, shown in the list until the server's answer is stored. null = gone from this view.
     readonly Dictionary<string, Func<Msg, Msg?>> pending = [];
+    bool unreadFirst; // the list's order: unread mail on top (Unread), or newest first
+    readonly HashSet<string> onTop = []; // Unread: mail unread at some point in this view, kept on top so a mail does not drop away as you read it
 
     public MainWindow(Store store, bool demo)
     {
@@ -115,6 +117,8 @@ public sealed partial class MainWindow : Window
         this.demo = demo;
         InitializeComponent();
         FolderList.ItemsSource = folderRows;
+        unreadFirst = store.Pref("order") == "unread";
+        OrderLook();
         Title = "Mailroom";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Mailroom.ico"));
         // Clicking the message that is already open (opened at start, or after a delete) marks it read too.
@@ -238,7 +242,7 @@ public sealed partial class MainWindow : Window
                 Speak: $"{a.Email}, {kind}{(a.Collapsed ? ", collapsed" : "")}"));
             if (a.Collapsed) continue;
             // No count on Sent Items, as in Outlook: mail there is yours, and one sent to yourself is unread, which looked like mail not sent.
-            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Name == "Sent Items" ? 0 : f.Unread), new(pad, 0, 0, 0), Title: $"{f.Name}, {a.Email}", Account: a.Id, Hidden: f.Hidden);
+            FolderRow Row(Folder f, int pad) => new(f.Id, f.Name, Num(f.Name == "Sent Items" ? 0 : f.Unread), new(pad, 0, 0, 0), Account: a.Id, Hidden: f.Hidden);
             rows.AddRange(folders.Where(f => !f.Hidden).Select(f => Row(f, 16)));
             // Hidden folders: one closed [hidden] row at the bottom; picking it opens or closes the group.
             var hidden = folders.Where(f => f.Hidden).ToList();
@@ -291,7 +295,13 @@ public sealed partial class MainWindow : Window
         var view = q != "" ? "?" + q : folderId;
         var items = (q != "" ? store.Search(q) : folderId == All ? store.Inbox() : folderId != null ? store.Messages(folderId) : [])
             .Select(m => pending.TryGetValue(m.Id, out var change) ? change(m) : m).OfType<Msg>().ToList();
-        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderItem { R: var r } ? r.Title ?? r.Name : "";
+        if (view != shownView) onTop.Clear();
+        if (unreadFirst)
+        {
+            onTop.UnionWith(items.Where(m => !m.IsRead).Select(m => m.Id));
+            items = items.OrderBy(m => !onTop.Contains(m.Id)).ToList(); // a stable sort: each part stays newest first
+        }
+        ListTitle.Text = q != "" ? $"Results for \"{q}\"" : FolderList.SelectedItem is FolderItem { R: var r } ? r.Name : "";
         auto = true;
         // Another folder or search starts a fresh list at the top; the same one is updated row by row, so it keeps its scroll position.
         var rows = items.Select(m => new MsgItem(m)).ToList();
@@ -303,6 +313,26 @@ public sealed partial class MainWindow : Window
         auto = false;
         if (shown.Count == 0) { readId = null; html = ""; ReadSubject.Text = ""; Show(); }
         Buttons();
+    }
+
+    void Order_Click(object sender, RoutedEventArgs e)
+    {
+        unreadFirst = ReferenceEquals(sender, UnreadButton);
+        store.SetPref("order", unreadFirst ? "unread" : "newest");
+        OrderLook();
+        shownView = null; // sorted afresh, from the top
+        ShowList();
+    }
+
+    // The chosen order in white, the other grey; a screen reader hears which is chosen.
+    void OrderLook()
+    {
+        foreach (var (b, name, on) in new[] { (NewestButton, "Newest first", !unreadFirst), (UnreadButton, "Unread first", unreadFirst) })
+        {
+            b.Foreground = new SolidColorBrush(on ? Colors.White : ColorHelper.FromArgb(255, 0x9D, 0x9D, 0x9D));
+            b.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            AutomationProperties.SetName(b, name + (on ? ", chosen" : ""));
+        }
     }
 
     void Buttons()
