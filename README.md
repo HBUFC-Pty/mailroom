@@ -103,7 +103,8 @@ Mailroom has a connector, so Claude (Claude Code or the Claude desktop app) can 
 - **read_mail:** one message as text, with its files listed. It downloads the text if it is not on this PC yet and does not mark the message read.
 - **save_attachment:** saves one of a message's files in `Downloads\Mailroom` and gives Claude the path (and the text of a text file). Saved files are marked as from the internet, as Mailroom's own are.
 - **change_mail:** read or unread, flag or unflag, archive, delete (to Deleted Items or Trash) or move. It shows in the window at once and goes to the server, as a click does.
-- **draft_mail:** a new mail, reply, reply to all or forward, with files from this PC, opens in a Mailroom compose window. **Nothing is sent until you press Send there.** Claude has no way to send mail.
+- **draft_mail:** a new mail, reply, reply to all or forward, with files from this PC, opens in a Mailroom compose window. Nothing is sent until you press Send there.
+- **send_mail:** the same, sent at once, as Send does, with a copy in Sent. The connector tells Claude to use it only for a message you have seen and told it to send.
 
 How it works: Mailroom answers on a named pipe that only your Windows user can open. Claude starts `mailroom-connector.exe`, which passes Claude's messages (MCP) to that pipe and the answers back. The connector never opens the mail database and never starts Mailroom, because a program started from inside the Claude desktop app gets a private copy of AppData and would not find your mail. If Claude starts while Mailroom is closed (at sign-in, or after Quit Mailroom), the connector still connects, with no tools, and once Mailroom opens it tells Claude to fetch the tools again (MCP's `tools/list_changed`). A request made while Mailroom is closed tells Claude to start it; after Mailroom restarts, the next request goes through again.
 
