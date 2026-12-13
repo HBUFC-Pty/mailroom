@@ -93,6 +93,7 @@ public sealed partial class MainWindow : Window
     readonly ObservableCollection<FolderRow> folderRows = [];
     string? reopen; // a message whose move failed, to open again once it is back in the list
     bool active; // the window is in front
+    bool quitting; // Quit Mailroom, not the window's close button: the window really closes
     HashSet<string> seen = []; // Inbox messages that were there when Mailroom was last in front
     // Changes on their way to the server, shown in the list until the server's answer is stored. null = gone from this view.
     readonly Dictionary<string, Func<Msg, Msg?>> pending = [];
@@ -115,7 +116,11 @@ public sealed partial class MainWindow : Window
         AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
         AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
         AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        Closed += (_, _) => cts.Cancel();
+        // Closing the window leaves Mailroom running, its icon in the notification area, so mail keeps coming in and the
+        // badge keeps counting. Quit Mailroom on that icon's menu ends it.
+        AppWindow.Closing += (s, e) => { if (!quitting) { e.Cancel = true; s.Hide(); } };
+        Taskbar.Tray(Win32Interop.GetWindowFromWindowId(AppWindow.Id), Bring, Quit);
+        Closed += (_, _) => { cts.Cancel(); Taskbar.TrayGone(); };
         Activated += (_, e) =>
         {
             if (cts.IsCancellationRequested) return; // closing: the window is gone and cannot take a title
@@ -244,6 +249,21 @@ public sealed partial class MainWindow : Window
         var n = active ? 0 : store.Inbox().Count(m => !m.IsRead && !seen.Contains(m.Id));
         Taskbar.Badge(Win32Interop.GetWindowFromWindowId(AppWindow.Id), n);
         Title = n > 0 ? $"Mailroom ({n} new)" : "Mailroom";
+        Taskbar.TrayTip(Title);
+    }
+
+    // The window back in front: from the notification area, or when Mailroom is started again.
+    public void Bring()
+    {
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } p) p.Restore();
+        AppWindow.Show();
+        Activate();
+    }
+
+    public void Quit()
+    {
+        quitting = true;
+        Close();
     }
 
     void ShowList()

@@ -3,7 +3,8 @@ Clicks through Mailroom's demo mailbox the way a person does, with real mouse cl
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending, answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
-a sender, and attachments (saved through the Windows save box, attached through the open box, forwarded). It runs three
+a sender, attachments (saved through the Windows save box, attached through the open box, forwarded), and closing the
+window to the notification area, where starting Mailroom again brings the same window back. It runs three
 times: with changes
 going through; with every change failing (--demo-offline), where what was shown must come back and a failed send keeps
 what was typed; and with sample mail arriving while minimised (--demo-arrivals), for the taskbar badge. With
@@ -17,7 +18,7 @@ signing in to that server through Add account, Other mail, and opening its mail.
 
 It takes over the mouse and keyboard for about two minutes. It only ever clicks inside its own Mailroom demo windows, and it
 stops without clicking if another window is in front. It never opens your real mailbox: it starts its own copy with --demo
-on a fresh sample mailbox, and closes it at the end. Exit code 0 means every check passed.
+on a fresh sample mailbox, and ends it with --demo --quit after each run. Exit code 0 means every check passed.
 #>
 param([switch]$NoBuild, [string]$FramesTo, [string]$ShotsTo)
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,22 @@ public static class Input {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct IconId { public int Size; public IntPtr Window; public uint Id; public Guid Item; }
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id, out RECT r);
+  // The window's icon (Mailroom's is number 1) is in the notification area, shown or under its arrow.
+  public static bool InTray(IntPtr h) { var id = new IconId { Window = h, Id = 1 }; id.Size = Marshal.SizeOf(id); RECT r; return Shell_NotifyIconGetRect(ref id, out r) == 0; }
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuString(IntPtr m, uint item, System.Text.StringBuilder s, int max, uint flags);
+  // An open Win32 menu's items, as "First|Second|", read through its window (MN_GETHMENU).
+  public static string MenuItems(IntPtr menuWindow) {
+    var menu = SendMessage(menuWindow, 0x01E1, IntPtr.Zero, IntPtr.Zero); var all = new System.Text.StringBuilder();
+    for (uint i = 0; i < GetMenuItemCount(menu); i++) { var s = new System.Text.StringBuilder(64); GetMenuString(menu, i, s, 64, 0x400); all.Append(s).Append('|'); }
+    return all.ToString();
+  }
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
@@ -395,6 +412,35 @@ $tests = [ordered]@{
         foreach ($s in $switches) { Click (Row $s) $s -Quick; Start-Sleep -Milliseconds 350 }
         $changes = $film.EndInvoke($job)[0]; $film.Dispose()
         Check 'switching mail redraws the reading pane once a switch' ($changes -ge 1 -and $changes -le $switches.Count * 1.5) "$changes changes for $($switches.Count) switches"
+
+        # The notification area: closing the window (Alt+F4) leaves Mailroom running there, and starting it again brings the
+        # same window back instead of a second Mailroom. Only Explorer gets real clicks on the icon (which may sit under the
+        # ^ arrow), so the test sends the window what Explorer sends it for a click and a right-click.
+        function Hidden { for ($i = 0; $i -lt 10 -and [Input]::IsWindowVisible($hwnd); $i++) { Start-Sleep -Milliseconds 300 }; -not [Input]::IsWindowVisible($hwnd) }
+        function Shown { for ($i = 0; $i -lt 10 -and -not [Input]::IsWindowVisible($hwnd); $i++) { Start-Sleep -Milliseconds 300 }; [Input]::IsWindowVisible($hwnd) }
+        Check 'tray: its icon is in the notification area' ([Input]::InTray($hwnd)) ''
+        Typed '%{F4}'
+        Check 'tray: closing the window hides it, and Mailroom keeps running' ((Hidden) -and -not $proc.HasExited) "visible: $([Input]::IsWindowVisible($hwnd)), running: $(-not $proc.HasExited)"
+        [Input]::PostMessage($hwnd, 0x8001, [IntPtr]1, [IntPtr]0x202) | Out-Null  # a click on the icon (WM_LBUTTONUP)
+        Check 'tray: clicking the icon shows the window' (Shown) ''
+        Typed '%{F4}'; Hidden | Out-Null
+        [Input]::PostMessage($hwnd, 0x8001, [IntPtr]1, [IntPtr]0x205) | Out-Null  # a right-click (WM_RBUTTONUP)
+        Start-Sleep -Milliseconds 800
+        $menuWin = $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)),
+            (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, '#32768')))))
+        $items = if ($menuWin) { [Input]::MenuItems([IntPtr]$menuWin.Current.NativeWindowHandle) } else { 'no menu' }
+        Check 'tray: right-clicking the icon offers Open Mailroom and Quit Mailroom' ($items -eq 'Open Mailroom|Quit Mailroom|') $items
+        if ($menuWin) {
+            $m = [IntPtr]$menuWin.Current.NativeWindowHandle
+            [Input]::PostMessage($m, 0x100, [IntPtr]0x28, [IntPtr]0) | Out-Null; Start-Sleep -Milliseconds 300  # Down: Open Mailroom
+            [Input]::PostMessage($m, 0x100, [IntPtr]0x0D, [IntPtr]0) | Out-Null  # Enter
+        }
+        Check 'tray: Open Mailroom shows the window' (Shown) ''
+        Typed '%{F4}'; Hidden | Out-Null
+        $again = Start-Process $exe '--demo' -PassThru -Wait
+        Check 'tray: starting it again shows the same window, and the second start ends' ((Shown) -and $again.ExitCode -eq 0) "visible: $([Input]::IsWindowVisible($hwnd)), second start's exit code: $($again.ExitCode)"
+        Check 'tray: the window comes back as it was' ((Open) -like "*$agenda*") (Open)
     }
     # Every change fails, as with no connection: what was shown must come back.
     '--demo --demo-offline' = {
@@ -516,8 +562,8 @@ foreach ($mode in $tests.Keys) {
     }
     catch { $failed++; Write-Host "STOPPED  $($_.Exception.Message)"; Shot "stopped $mode" }
     finally {
-        if (-not $proc.HasExited) { $proc.CloseMainWindow() | Out-Null; $proc.WaitForExit(8000) | Out-Null }
-        Check 'closes cleanly' ($proc.HasExited -and $proc.ExitCode -eq 0) $(if ($proc.HasExited) { 'exit code 0x{0:X}' -f $proc.ExitCode } else { 'still running' })
+        if (-not $proc.HasExited) { Start-Process $exe '--demo --quit' -Wait; $proc.WaitForExit(8000) | Out-Null }
+        Check '--quit ends it cleanly'($proc.HasExited -and $proc.ExitCode -eq 0) $(if ($proc.HasExited) { 'exit code 0x{0:X}' -f $proc.ExitCode } else { 'still running' })
         if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit(5000) | Out-Null }
     }
 }

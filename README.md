@@ -45,7 +45,7 @@ Check the store logic (folders, delta changes, moves, flags, search) and what a 
 dotnet run --project check
 ```
 
-Check the window the way a person uses it: real mouse clicks and key presses on the demo mailbox, with changes going through, then with every change failing (`--demo-offline`), then with sample mail arriving while the window is minimised (`--demo-arrivals`) for the taskbar badge. It films the folder pane and the message list while a message is marked read, and the rows below while several unread messages are clicked quickly, to catch anything that jumps or redraws, and writes, sends, answers and forwards mail in the demo mailbox, where sending only files the message in Sent Items. It also hides a folder and shows it again, trusts a sender and stops trusting them, saves a received file through the Windows save box, forwards one, and attaches and sends one. It takes over the mouse and keyboard for about two minutes and exits 0 when every check passes:
+Check the window the way a person uses it: real mouse clicks and key presses on the demo mailbox, with changes going through, then with every change failing (`--demo-offline`), then with sample mail arriving while the window is minimised (`--demo-arrivals`) for the taskbar badge. It films the folder pane and the message list while a message is marked read, and the rows below while several unread messages are clicked quickly, to catch anything that jumps or redraws, and writes, sends, answers and forwards mail in the demo mailbox, where sending only files the message in Sent Items. It also hides a folder and shows it again, trusts a sender and stops trusting them, saves a received file through the Windows save box, forwards one, attaches and sends one, and closes the window to the notification area and starts Mailroom again to bring it back. It takes over the mouse and keyboard for about two minutes and exits 0 when every check passes:
 
 ```powershell
 .\test\ui-test.ps1
@@ -93,6 +93,8 @@ Install it for everyday use, with a desktop shortcut and a Startup shortcut so i
 
 Run the install, and the app itself with your real mailboxes, from a normal PowerShell window or the shortcut, not from inside the Claude desktop app. Programs started there get a private copy of AppData, so their mail database and sign-ins land where the installed app cannot see them.
 
+Closing the window leaves Mailroom running, with its icon in the notification area by the clock (Windows may put it under the ^ arrow at first), so mail keeps coming in and the badge keeps counting; the icon's tooltip shows the count too. Click the icon to open the window again, or right-click it and choose Quit Mailroom to end it. Only one Mailroom runs at a time: starting it again, from a shortcut or at sign-in, brings back the one already running. `Mailroom.exe --quit` ends the running one, which `install.ps1` uses before it copies the new build in. `--demo` is a Mailroom of its own, so it can run beside your real one (and `--demo --quit` ends it).
+
 ## Claude
 
 Mailroom has a connector, so Claude (Claude Code or the Claude desktop app) can work with your mail while Mailroom is open:
@@ -134,12 +136,12 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `Mailroom/Connector.cs` | The connector for Claude: MCP on a named pipe, its tools, and mail as plain text. |
 | `connector/` | `mailroom-connector.exe`, which Claude starts: it passes messages between Claude and the pipe. |
 | `Mailroom/Assets/Mailroom.ico` | App icon: the mockup's envelope on the background's night-sky colours. |
-| `Mailroom/Taskbar.cs`, `Mailroom/Assets/Badge*.ico` | The taskbar badge: how many messages came in while Mailroom was not in front (1 to 9, then 9+), cleared when you switch to it. The same count is in the window title. |
+| `Mailroom/Taskbar.cs`, `Mailroom/Assets/Badge*.ico` | The taskbar badge: how many messages came in while Mailroom was not in front (1 to 9, then 9+), cleared when you switch to it. The same count is in the window title. Also the notification area icon and its menu. |
 | `tools/icons.py` | Draws the app icon and the badges (`python tools/icons.py`, needs Pillow). |
 | `check/` | Runnable checks for the store, `Compose.cs` and the connector, and for `ImapSync.cs` when a test server is given. |
 | `test/imap-test-dovecot.conf` | The throwaway IMAP test server's settings. |
 | `test/ui-test.ps1` | Clicks through the demo window and checks what it shows. |
-| `install.ps1` | Builds the app while the old one keeps running, closes it for a few seconds to copy the new one into `%LOCALAPPDATA%\Programs\Mailroom`, adds the connector there, and makes the desktop and Startup shortcuts. |
+| `install.ps1` | Builds the app while the old one keeps running, quits it for a few seconds to copy the new one into `%LOCALAPPDATA%\Programs\Mailroom`, adds the connector there, and makes the desktop and Startup shortcuts. |
 
 Data is in `%LOCALAPPDATA%\Mailroom`: `mail.db` (your mail), `demo.db`, `msal.cache` and `google.tokens` (sign-in tokens, encrypted for your Windows user), `imap.logins` (other mail passwords, encrypted the same way), `google-client.json` (Google sign-in client, see below), `WebView2`, and `Opened` (files you opened from mail, cleared when Mailroom starts).
 
