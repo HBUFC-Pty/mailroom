@@ -322,6 +322,49 @@ demo.SetUnsub("j1", "POST https://spam.example.com/u");
 Ok(demo.Unsub("demo5")!.StartsWith("mailto:unsubscribe@example.com") && demo.Unsub("demo2")!.StartsWith("POST https://example.com/") && demo.Unsub("demo1") == ""
     && demo.Unsub("j1") == "" && demo.Unsub("new1") == null, "unsubscribe: kept per message, none in Junk");
 
+// Calendar: Google's events and tasks, what is stored, the days each view shows, and events side by side where they overlap.
+using (var ev = JsonDocument.Parse("""
+    {"items":[
+      {"id":"e1","summary":"Training","location":"Pitch 1","start":{"dateTime":"2026-12-14T18:00:00+02:00"},"end":{"dateTime":"2026-12-14T19:30:00+02:00"}},
+      {"id":"e2","summary":"Tournament","start":{"date":"2026-12-19"},"end":{"date":"2026-12-21"}},
+      {"id":"e3","status":"cancelled"},
+      {"id":"e4","start":{"dateTime":"2026-12-15T09:00:00Z"},"end":{"dateTime":"2026-12-15T10:00:00Z"}}],
+     "tasks":[{"id":"t1","title":"Book the minibus"},{"id":"t2","title":"Kit order","notes":"40 tops","due":"2026-12-16T00:00:00.000Z"}]}
+    """))
+{
+    var got = ev.RootElement.GetProperty("items").EnumerateArray().Select(e => Cal.FromGoogle(2, "c1", "Club", e)).ToList();
+    var training = new DateTimeOffset(2026, 12, 14, 18, 0, 0, TimeSpan.FromHours(2)).LocalDateTime;
+    Ok(got[2] == null && got[0] is { Id: "c1/e1", Title: "Training", Calendar: "Club", AllDay: false, Location: "Pitch 1" } e1 && e1.Start == training && e1.End == training.AddMinutes(90)
+        && got[1] is { AllDay: true, When: "all day" } e2 && e2.Start == new DateTime(2026, 12, 19) && e2.End == new DateTime(2026, 12, 21) && got[3]!.Title == "(no title)",
+        "calendar: Google events, timed ones in this PC's time, all-day ones by date, cancelled ones left out");
+    var gtasks = ev.RootElement.GetProperty("tasks").EnumerateArray().Select(t => Cal.FromGoogleTask(2, "l1", t)).ToList();
+    Ok(gtasks[0] is { Id: "l1/t1", Due: null, Detail: "" } && gtasks[1] is { Title: "Kit order", Detail: "40 tops", Mail: false } && gtasks[1].Due == new DateTime(2026, 12, 16), "calendar: Google tasks, due on a day or not at all");
+
+    Ok(s.SaveCalendar(2, got.OfType<CalEvent>().ToList(), gtasks) && !s.SaveCalendar(2, got.OfType<CalEvent>().Reverse().ToList(), gtasks), "calendar: stored, and the same again changes nothing");
+    var week = s.Events(new DateTime(2026, 12, 14), new DateTime(2026, 12, 21)).Where(e => e.AccountId == 2).ToList();
+    Ok(week.Count == 3 && week.Single(e => e.Id == "c1/e1") == got[0] && week.Single(e => e.Id == "c1/e2") == got[1], "calendar: a week's events read back as they came");
+    Ok(s.Events(new DateTime(2026, 12, 21), new DateTime(2026, 12, 22)).All(e => e.Id != "c1/e2") && s.Events(new DateTime(2026, 12, 20), new DateTime(2026, 12, 21)).Any(e => e.Id == "c1/e2"),
+        "calendar: an all-day event ends at midnight before its end date");
+    Ok(s.SaveCalendar(2, [got[0]! with { Title = "Training moved" }], []) && s.Events(new DateTime(2026, 12, 14), new DateTime(2026, 12, 21)).Where(e => e.AccountId == 2).Single().Title == "Training moved"
+        && s.Tasks().All(t => t.AccountId != 2 || t.Mail), "calendar: a change replaces what was stored for that account");
+    s.SaveCalendar(2, got.OfType<CalEvent>().ToList(), gtasks);
+
+    // Flagged mail is a task too: once per message however many labels it has, and not once it is in the bin.
+    s.SaveFolders(2, [("g2:INBOX", "Inbox"), ("g2:Label_1", "Club renamed"), ("g2:TRASH", "Deleted Items")]);
+    s.SaveCopies(2, [("m6", ["g2:INBOX", "g2:Label_1"], G("Pitch booking", false) with { IsFlagged = true }), ("m7", ["g2:TRASH", "g2:Label_1"], G("Old flag", true) with { IsFlagged = true })]);
+    var todo = s.Tasks().Where(t => t.AccountId == 2).ToList();
+    Ok(todo.Count(t => t.Title == "Pitch booking") == 1 && todo.Single(t => t.Title == "Pitch booking") is { Mail: true, Due: null, Detail: "Coach", Id: "g2:INBOX/m6" }
+        && todo.All(t => t.Title != "Old flag") && todo.Count(t => !t.Mail) == 2, "calendar: flagged mail is a task, once, and not from the bin");
+}
+Ok(Cal.Range("Week", new DateTime(2026, 12, 13), DayOfWeek.Monday) == (new DateTime(2026, 12, 7), 7) && Cal.Range("Week", new DateTime(2026, 12, 13), DayOfWeek.Sunday) == (new DateTime(2026, 12, 13), 7)
+    && Cal.Range("Month", new DateTime(2026, 12, 13), DayOfWeek.Monday) == (new DateTime(2026, 11, 30), 42) && Cal.Range("Day", new DateTime(2026, 12, 13, 15, 0, 0), DayOfWeek.Monday) == (new DateTime(2026, 12, 13), 1),
+    "calendar: the days a day, week and month show");
+CalEvent At(string id, int from, int to) => new(id, 1, "", id, new DateTime(2026, 12, 14).AddMinutes(from), new DateTime(2026, 12, 14).AddMinutes(to), false);
+var (lane, lanes) = Cal.Lanes([At("a", 1080, 1170), At("b", 1110, 1140), At("c", 1170, 1200)]);
+Ok(lanes == 2 && lane[At("a", 1080, 1170)] == 0 && lane[At("b", 1110, 1140)] == 1 && lane[At("c", 1170, 1200)] == 0, "calendar: overlapping events side by side, the next one back in the first lane");
+Ok(demo.Events(DateTime.Today, DateTime.Today.AddDays(1)).Select(e => e.Title).Order().SequenceEqual(["Kit fitting", "Training"])
+    && demo.Tasks().Single(t => t.Due == null).Title == "Book the minibus" && demo.Tasks().Single(t => t.Due != null).Due == DateTime.Today.AddDays(2), "calendar: the demo has events today and tasks");
+
 // IMAP and SMTP against a throwaway server on this PC, when one is given (README: Test server).
 if (Environment.GetEnvironmentVariable("MAILROOM_IMAP_TEST") is { Length: > 0 } imapTest) await ImapCheck.RunAsync(imapTest, Ok);
 else Console.WriteLine("skip imap: set MAILROOM_IMAP_TEST to run the IMAP checks");
