@@ -445,10 +445,10 @@ $tests = [ordered]@{
         # names and addresses starting with it, and a click puts that person in To. The window putting the caret in To opens no list.
         Check 'no list until To is clicked' ((Suggestions).Count -eq 0) ((Suggestions) -join ' | ')
         Click (Field 'To') 'To'
-        $list = Suggestions
+        $list = @(Suggestions) # @(): one name comes back as a string, and [0] of a string is its first letter
         Check 'To suggests the 5 people mail goes to most, most first' ($list.Count -eq 5 -and $list[0] -like 'Ana Smith, *' -and $list[1] -like 'Ben Jones, *') ($list -join ' | ')
         Typed 'b'
-        $list = Suggestions
+        $list = @(Suggestions)
         Check 'a typed letter narrows them' ($list.Count -eq 1 -and $list[0] -eq 'Ben Jones, ben@club.example') ($list -join ' | ')
         Click (SuggestionItems | Where-Object { $_.Current.Name -like 'Ben Jones, *' } | Select-Object -First 1) 'the suggestion Ben Jones'
         Check 'a click on one puts that person in To, and the list closes' ((Value 'To') -eq 'Ben Jones <ben@club.example>; ' -and (Suggestions).Count -eq 0) "To: $(Value 'To'), list: $((Suggestions) -join ' | ')"
