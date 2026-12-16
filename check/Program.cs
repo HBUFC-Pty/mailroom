@@ -202,25 +202,61 @@ Ok(GmailSync.Names("\"Ana Smith\" <ana@club.example>, ben@club.example") == "Ana
 var spamHere = new Dictionary<string, (bool, bool)> { ["g1:SPAM/s1"] = (false, false), ["g1:SPAM/s2"] = (false, false), ["g1:SPAM/s3"] = (true, false), ["g1:SPAM/s4"] = (true, false), ["g1:SPAM/s6"] = (true, false) };
 Ok(GmailSync.SpamToFetch(spamHere, ["s1", "s2", "s3", "s5", "s6"], ["s1", "s3", "s5"]).Order().SequenceEqual(["s2", "s3", "s4", "s5"]), "gmail spam: new, gone and read elsewhere are fetched again");
 
-// Mail stored before recipients were kept: Sent and Drafts load again (a Gmail account fills them, then carries on), the rest stays.
-var preTo = Path.Combine(Path.GetTempPath(), $"mailroom-preto-{Guid.NewGuid():N}.db");
-var pre = new Store(preTo);
-pre.AddAccount("g@example.com", "google:g@example.com");
-pre.SaveFolders(1, [("g1:INBOX", "Inbox"), ("g1:SENT", "Sent Items")]);
-pre.SaveCopies(1, [("a", ["g1:INBOX"], G("Training moved", true)), ("b", ["g1:SENT"], G("Kit order", true))]);
-pre.SetCursor(1, "12345");
-pre.SetDelta("g1:INBOX", "filled");
-pre.SetDelta("g1:SENT", "filled");
-using (var pc = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={preTo}"))
+// Mail stored before recipients (names), then To and Cc addresses, were kept: Sent loads again (a Gmail account fills it, then
+// carries on), the rest stays.
+foreach (var column in new[] { "recipients", "to_cc" })
 {
-    pc.Open();
-    using var cmd = pc.CreateCommand();
-    cmd.CommandText = "ALTER TABLE messages DROP COLUMN recipients"; // as a store from before this change
-    cmd.ExecuteNonQuery();
+    var preTo = Path.Combine(Path.GetTempPath(), $"mailroom-preto-{Guid.NewGuid():N}.db");
+    var pre = new Store(preTo);
+    pre.AddAccount("g@example.com", "google:g@example.com");
+    pre.SaveFolders(1, [("g1:INBOX", "Inbox"), ("g1:SENT", "Sent Items")]);
+    pre.SaveCopies(1, [("a", ["g1:INBOX"], G("Training moved", true)), ("b", ["g1:SENT"], G("Kit order", true))]);
+    pre.SetCursor(1, "12345");
+    pre.SetDelta("g1:INBOX", "filled");
+    pre.SetDelta("g1:SENT", "filled");
+    using (var pc = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={preTo}"))
+    {
+        pc.Open();
+        using var cmd = pc.CreateCommand();
+        cmd.CommandText = $"ALTER TABLE messages DROP COLUMN {column}"; // as a store from before that change
+        cmd.ExecuteNonQuery();
+    }
+    var up = new Store(preTo);
+    Ok(up.Messages("g1:SENT").Count == 0 && up.Messages("g1:INBOX").Count == 1 && up.Cursor(1) == "fill:12345"
+        && up.FolderDeltas(1).ToDictionary(f => f.Id, f => f.Delta) is { } ds && ds["g1:SENT"] == null && ds["g1:INBOX"] == "filled", $"older store without {column}: Sent loads again, Inbox and history stay");
 }
-var up = new Store(preTo);
-Ok(up.Messages("g1:SENT").Count == 0 && up.Messages("g1:INBOX").Count == 1 && up.Cursor(1) == "fill:12345"
-    && up.FolderDeltas(1).ToDictionary(f => f.Id, f => f.Delta) is { } ds && ds["g1:SENT"] == null && ds["g1:INBOX"] == "filled", "older store: Sent loads again, Inbox and history stay");
+
+// Who mail goes to, for suggestions in the compose window: To and Cc of Sent Items, most messages first, then the most recent;
+// one a message, under the newest name used. The account's own address and mail in other folders are left out.
+var ppl = new Store(Path.Combine(Path.GetTempPath(), $"mailroom-people-{Guid.NewGuid():N}.db"));
+ppl.AddAccount("me@club.example", "me");
+ppl.SaveFolders(1, [("inbox", "Inbox"), ("sentitems", "Sent Items")]);
+string Who(string name, string address) => $$$"""{"emailAddress":{"name":"{{{name}}}","address":"{{{address}}}"}}""";
+void Mail(string id, int day, string folder, string to, string cc = "") =>
+    ppl.ApplyOne(folder, $$"""{"id":"{{id}}","receivedDateTime":"2026-12-0{{day}}T10:00:00Z","toRecipients":[{{to}}],"ccRecipients":[{{cc}}]}""");
+Mail("p0", 1, "sentitems", Who("Dan Moss", "dan@club.example"));
+Mail("p1", 2, "sentitems", Who("", "ben@club.example") + "," + Who("Ana", "ana@club.example"));
+Mail("p2", 3, "sentitems", Who("Ana Smith", "Ana@club.example") + "," + Who("Ana Smith", "ana@club.example"), Who("Ben Jones", "ben@club.example") + "," + Who("Me", "me@club.example"));
+Mail("p3", 4, "sentitems", Who("Cara Lee", "cara@club.example"));
+Mail("p4", 5, "inbox", Who("Eve Hart", "eve@club.example"));
+Ok(string.Join(" | ", ppl.People().Select(p => $"{p.Name} {p.Address.ToLowerInvariant()} {p.Sent}"))
+    == "Ana Smith ana@club.example 2 | Ben Jones ben@club.example 2 | Cara Lee cara@club.example 1 | Dan Moss dan@club.example 1", "people mail goes to, ranked");
+string[] Pairs(string json) => JsonSerializer.Deserialize<string[][]>(json)!.Select(p => $"{p[0]} <{p[1]}>").ToArray();
+Ok(Pairs(GmailSync.ToCc("\"Ana Smith\" <ana@club.example>", "ben@club.example, =?UTF-8?B?w4l2ZQ==?= <eve@club.example>")).SequenceEqual(["Ana Smith <ana@club.example>", " <ben@club.example>", "Éve <eve@club.example>"])
+    && GmailSync.ToCc("ana@club.example", null) == """[["","ana@club.example"]]""", "gmail To and Cc kept as addresses");
+Ok(demo.People().Take(3).Select(p => p.Shown).SequenceEqual(["Ana Smith", "Ben Jones", "Cara Lee"]) && demo.People()[0].Sent == 4, "the demo has people to suggest, Ana with the demo's own send");
+
+var ranked = new List<Person> { new("Ana Smith", "ana@club.example", 9), new("Ben Jones", "ben@club.example", 7), new("", "bookings@club.example", 5),
+    new("Cara Lee", "cara@club.example", 3), new("Dan O'Neil", "dan@club.example", 2), new("Eve Hart", "eve@club.example", 1) };
+string Shown(string field) => string.Join(",", Compose.Suggest(ranked, field).Select(p => p.Shown));
+Ok(Shown("") == "Ana Smith,Ben Jones,bookings@club.example,Cara Lee,Dan O'Neil", "suggestions: the 5 people mail goes to most when nothing is typed");
+Ok(Shown("b") == "Ben Jones,bookings@club.example" && Shown("B") == Shown("b"), "suggestions: a name or address starting with what is typed, most sent first");
+Ok(Shown("ana@club.example; Ben Jones <ben@club.example>; ") == "bookings@club.example,Cara Lee,Dan O'Neil,Eve Hart", "suggestions: who is in the box already is left out");
+Ok(Shown("x@club.example, h") == "Eve Hart" && Shown("neil") == "Dan O'Neil" && Shown("ana s") == "Ana Smith" && Shown("zz") == "", "suggestions: surnames count, and only the address being typed");
+Ok(Shown("ana@club.") == "Ana Smith" && Shown("Ana@Club.example") == "" && Shown("x@club.example; ben@club.example") == "", "suggestions: none for an address typed in full");
+Ok(Compose.Pick("ana@club.example; be", ranked[1]) == "ana@club.example; Ben Jones <ben@club.example>; " && Compose.Pick("", ranked[2]) == "bookings@club.example; "
+    && Compose.Pick("c", new("Lee, Cara", "cara@club.example", 1)) == "\"Lee, Cara\" <cara@club.example>; "
+    && Compose.Parse(Compose.Pick("ana@club.example; be", ranked[1])).Count == 2, "picking a suggestion puts it in place of what was typed, ready to send");
 
 // The connector Claude talks to, on the demo mailbox: MCP a line at a time, mail from the store, changes and drafts handed to the
 // window (here a stand-in that writes down what it was asked).

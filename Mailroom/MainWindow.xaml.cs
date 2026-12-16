@@ -470,7 +470,7 @@ public sealed partial class MainWindow : Window
         d = fill?.Invoke(d) ?? d;
         if (!send)
         {
-            new ComposeWindow(senders, d, Send).Activate();
+            new ComposeWindow(senders, d, Send, store.People()).Activate();
             return null;
         }
         if (!senders.Any(s => s.Id == d.AccountId)) return $"Mailroom cannot send from {account?.Email ?? "an account"} yet.";

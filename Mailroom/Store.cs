@@ -7,9 +7,10 @@ namespace Mailroom;
 public record Account(long Id, string Email, string HomeId, bool Collapsed = false);
 public record Folder(string Id, long AccountId, string Name, int Unread, bool Hidden = false);
 // Sender is the name shown; SenderEmail the From address ("" for mail stored before addresses were kept). To: the names it
-// went to, "" when not known. Outgoing: it is in Sent Items or Drafts.
+// went to, "" when not known. Outgoing: it is in Sent Items or Drafts. ToCc: who it went to, To and Cc, as Store.Pairs writes
+// them; only sync fills it, for Store.People, and the lists read it back as "".
 public record Msg(string Id, string Sender, string Subject, string Preview, DateTimeOffset Received, bool IsRead, long AccountId = 0, bool IsFlagged = false, string FolderId = "",
-    string SenderEmail = "", string To = "", bool Outgoing = false)
+    string SenderEmail = "", string To = "", bool Outgoing = false, string ToCc = "")
 {
     // Who a row names: for sent mail and drafts who it went to, as Outlook does; for the rest who sent it.
     public string Who => Outgoing && To != "" ? "To: " + To : Sender;
@@ -89,6 +90,14 @@ public sealed class Store
         if (AddColumn("messages", "flagged", "INTEGER NOT NULL DEFAULT 0"))
             // Starred Gmail mail stored before this column: every copy of a message that has a Starred copy.
             Exec("UPDATE messages SET flagged = 1 WHERE substr(id, instr(id, '/') + 1) IN (SELECT substr(id, instr(id, '/') + 1) FROM messages WHERE folder_id GLOB 'g[0-9]*:STARRED')");
+        if (AddColumn("messages", "to_cc", "TEXT"))
+            // Sent mail stored before its addresses were kept: Sent Items loads again, as for recipients above, so the compose
+            // window knows who mail goes to.
+            Exec("""
+                DELETE FROM messages WHERE folder_id IN (SELECT id FROM folders WHERE name = 'Sent Items');
+                UPDATE folders SET delta = NULL WHERE name = 'Sent Items';
+                UPDATE accounts SET cursor = 'fill:' || cursor WHERE cursor GLOB '[0-9]*';
+                """);
     }
 
     bool AddColumn(string table, string column, string type)
@@ -200,6 +209,19 @@ public sealed class Store
 
     public Msg? Message(string msgId) => Query($"SELECT {MsgCols} WHERE m.id=$a", ToMsg, msgId).SingleOrDefault();
 
+    // Who mail goes to from here, To and Cc of everything in Sent Items: most messages first, then the most recent, each
+    // with the newest name they were sent under. The accounts' own addresses are left out. For the compose window's suggestions.
+    // ponytail: reads all of Sent Items when a compose window opens, milliseconds for thousands; keep counts in a table if that ever shows
+    public List<Person> People()
+    {
+        var mine = Accounts().Select(a => a.Email).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var seen = new OrderedDictionary<string, Person>(StringComparer.OrdinalIgnoreCase);
+        foreach (var json in Query("SELECT m.to_cc FROM messages m JOIN folders f ON f.id = m.folder_id WHERE f.name = 'Sent Items' AND m.to_cc IS NOT NULL ORDER BY m.received DESC", r => r.GetString(0)))
+            foreach (var p in (JsonSerializer.Deserialize<string[][]>(json) ?? []).DistinctBy(p => p[1], StringComparer.OrdinalIgnoreCase).Where(p => !mine.Contains(p[1])))
+                seen[p[1]] = seen.TryGetValue(p[1], out var had) ? had with { Sent = had.Sent + 1, Name = had.Name != "" ? had.Name : p[0] } : new(p[0], p[1], 1);
+        return [.. seen.Values.OrderByDescending(p => p.Sent)];
+    }
+
     public string? Body(string msgId) => Query("SELECT body FROM messages WHERE id=$a", r => r.IsDBNull(0) ? null : r.GetString(0), msgId).SingleOrDefault();
 
     public void SaveBody(string msgId, string html) => Exec("UPDATE messages SET body=$a WHERE id=$b", html, msgId);
@@ -233,17 +255,17 @@ public sealed class Store
                 n += Cmd(c, tx, "DELETE FROM messages WHERE id=$a AND folder_id=$b", id, folderId).ExecuteNonQuery();
             else
                 n += Cmd(c, tx, """
-                    INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, flagged, sender_email, recipients) VALUES($a, $b, $c, $d, $e, $f, coalesce($g, 0), coalesce($h, 0), $i, $j)
+                    INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, flagged, sender_email, recipients, to_cc) VALUES($a, $b, $c, $d, $e, $f, coalesce($g, 0), coalesce($h, 0), $i, $j, $k)
                     ON CONFLICT(id) DO UPDATE SET folder_id=$b, sender=coalesce($c, sender), subject=coalesce($d, subject),
                         preview=coalesce($e, preview), received=coalesce($f, received), is_read=coalesce($g, is_read), flagged=coalesce($h, flagged),
-                        sender_email=coalesce($i, sender_email), recipients=coalesce($j, recipients)
+                        sender_email=coalesce($i, sender_email), recipients=coalesce($j, recipients), to_cc=coalesce($k, to_cc)
                     """, id, folderId, Sender(m), Str(m, "subject"), Str(m, "bodyPreview"), Str(m, "receivedDateTime"),
                     m.TryGetProperty("isRead", out var r) ? (r.GetBoolean() ? 1 : 0) : null,
                     m.TryGetProperty("flag", out var fl) && fl.ValueKind == JsonValueKind.Object && Str(fl, "flagStatus") is { } fs ? (fs == "flagged" ? 1 : 0) : null,
                     m.TryGetProperty("from", out var fr) && fr.ValueKind == JsonValueKind.Object && fr.TryGetProperty("emailAddress", out var fa) ? Str(fa, "address") : null,
                     m.TryGetProperty("toRecipients", out var to) && to.ValueKind == JsonValueKind.Array
                         ? string.Join(", ", to.EnumerateArray().Select(x => x.TryGetProperty("emailAddress", out var xa) ? Name(xa) : null).Where(x => !string.IsNullOrEmpty(x)))
-                        : null).ExecuteNonQuery();
+                        : null, ToCc(m)).ExecuteNonQuery();
         }
         if (page.TryGetProperty("@odata.deltaLink", out var link))
             Cmd(c, tx, "UPDATE folders SET delta=$a WHERE id=$b", link.GetString(), folderId).ExecuteNonQuery();
@@ -279,8 +301,9 @@ public sealed class Store
             n += Cmd(c, tx, $"DELETE FROM messages WHERE {Mine}", accountId, key).ExecuteNonQuery();
             if (m == null) continue;
             foreach (var f in folderIds.Where(folders.Contains))
-                n += Cmd(c, tx, "INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, body, flagged, sender_email, files, recipients) VALUES($a, $b, $c, $d, $e, $f, $g, $h, $i, $j, $k, $l)",
-                    f + "/" + key, f, m.Sender, m.Subject, m.Preview, m.Received.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"), m.IsRead ? 1 : 0, body, m.IsFlagged ? 1 : 0, from, files, to).ExecuteNonQuery();
+                n += Cmd(c, tx, "INSERT INTO messages(id, folder_id, sender, subject, preview, received, is_read, body, flagged, sender_email, files, recipients, to_cc) VALUES($a, $b, $c, $d, $e, $f, $g, $h, $i, $j, $k, $l, $m)",
+                    f + "/" + key, f, m.Sender, m.Subject, m.Preview, m.Received.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"), m.IsRead ? 1 : 0, body, m.IsFlagged ? 1 : 0, from, files, to,
+                    m.ToCc == "" ? null : m.ToCc).ExecuteNonQuery();
         }
         tx.Commit();
         return n;
@@ -358,6 +381,14 @@ public sealed class Store
             M(6, "Accounts", "Invoice 2026-118 paid", "Payment received with thanks. A receipt is attached.", 75, true))}}],"@odata.deltaLink":"demo"}""";
         using var doc = JsonDocument.Parse(page);
         ApplyDelta("inbox", doc.RootElement);
+        // Sent mail, for the compose window to suggest people from: Ana 3 messages, Ben 2, the rest 1 each, Femi longest ago.
+        (string, string) P(string name) => (name, name.Split(' ')[0].ToLowerInvariant() + "@club.example");
+        string S(int i, string subject, double hoursAgo, params string[] to) => DemoMsg($"sent-demo{i}", "demo@example.com", subject, "", now.AddHours(-hoursAgo), true, to.Select(P));
+        using var sent = JsonDocument.Parse($$"""{"value":[{{string.Join(',',
+            S(1, "Lift to the away game", 3, "Ana Smith", "Ben Jones"), S(2, "Team sheet for Sunday", 20, "Ana Smith"),
+            S(3, "Training times", 30, "Ana Smith", "Ben Jones", "Cara Lee"), S(4, "Referee for Saturday", 50, "Dan Moss", "Eve Hart"),
+            S(5, "Thanks for the photos", 70, "Femi Ade"))}}],"@odata.deltaLink":"demo"}""");
+        ApplyDelta("sentitems", sent.RootElement);
         SaveBody("demo1", "<p>Hi all,</p><p>Three items for Monday:</p><ol><li>Fixtures list</li><li>Kit order</li><li>The new booking page</li></ol><p>See you at 9.</p><img src=\"https://example.com/tracker.png\" alt=\"Remote picture (blocked)\">");
         // A receipt with a dark design of its own, as big senders send: the dark reading pane shows it in that design (MailLook).
         SaveBody("demo2", "<style>.card{background:#f2f2f2;color:#111;padding:16px 24px}.big{font-size:28px;font-weight:700}"
@@ -410,21 +441,39 @@ public sealed class Store
         var id = $"sent{DateTime.UtcNow.Ticks}";
         var preview = string.Join(' ', d.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         ApplyOne("sentitems", DemoMsg(id, "demo@example.com", d.Subject == "" ? "(no subject)" : d.Subject, preview[..Math.Min(preview.Length, 255)], DateTimeOffset.UtcNow, true,
-            d.To.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
+            Compose.Parse(d.To).Select(a => (a.DisplayName, a.Address))));
         SaveBody(id, d.Html);
         SaveFiles(id, (d.Files ?? []).Select((f, i) => f with { Id = $"{i + 1}" }));
     }
 
-    static string DemoMsg(string id, string from, string subject, string preview, DateTimeOffset received, bool read, string[]? to = null) =>
+    static string DemoMsg(string id, string from, string subject, string preview, DateTimeOffset received, bool read, IEnumerable<(string Name, string Address)>? to = null) =>
         JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["id"] = id, ["subject"] = subject, ["bodyPreview"] = preview, ["isRead"] = read,
             ["receivedDateTime"] = received.ToString("yyyy-MM-ddTHH:mm:ssZ"),
             ["from"] = new { emailAddress = new { name = from, address = "sender@example.com" } },
-            ["toRecipients"] = (to ?? []).Select(a => new { emailAddress = new { name = "", address = a } }),
+            ["toRecipients"] = (to ?? []).Select(a => new { emailAddress = new { name = a.Name, address = a.Address } }),
         });
 
     static string? Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    // Who a message went to as kept for People: [["Ana Smith","ana@club.example"],["","ben@club.example"]].
+    public static string Pairs(IEnumerable<(string? Name, string? Address)> people) =>
+        JsonSerializer.Serialize(people.Where(p => p.Address?.Contains('@') == true).Select(p => new[] { p.Name ?? "", p.Address! }));
+
+    // To and Cc in Graph's shape as Pairs, or null when a change leaves both out.
+    static string? ToCc(JsonElement m)
+    {
+        var people = new List<(string?, string?)>();
+        var any = false;
+        foreach (var field in new[] { "toRecipients", "ccRecipients" })
+            if (m.TryGetProperty(field, out var list) && list.ValueKind == JsonValueKind.Array)
+            {
+                any = true;
+                people.AddRange(list.EnumerateArray().Select(x => x.TryGetProperty("emailAddress", out var a) ? (Str(a, "name"), Str(a, "address")) : (null, null)));
+            }
+        return any ? Pairs(people) : null;
+    }
 
     // An address in Graph's shape: its name, or the address when it has none.
     static string? Name(JsonElement a) => Str(a, "name") is { Length: > 0 } name ? name : Str(a, "address");

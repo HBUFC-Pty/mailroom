@@ -8,6 +8,14 @@ namespace Mailroom;
 public sealed record Draft(long AccountId, string To, string Cc, string Bcc, string Subject, string Html, string Text = "",
     string? InReplyTo = null, string? References = null, string? ThreadId = null, IReadOnlyList<Attachment>? Files = null);
 
+// Someone mail was sent to, and how many messages went to them (Store.People): a suggestion under an address box.
+public sealed record Person(string Name, string Address, int Sent)
+{
+    public string Shown => Name != "" ? Name : Address;
+    public bool Named => Name != "";
+    public override string ToString() => Name != "" ? $"{Name}, {Address}" : Address; // what a screen reader says for it
+}
+
 // The message being answered or forwarded, as its headers have it. Files carry their data, for a forward.
 public sealed record Original(string From, string ReplyTo, string To, string Cc, string Subject, DateTimeOffset Sent, string Html,
     string? MessageId = null, string? References = null, string? ThreadId = null, IReadOnlyList<Attachment>? Files = null);
@@ -55,6 +63,29 @@ public static class Compose
         var c = new MailAddressCollection();
         if (s != "") c.Add(s);
         return [.. c];
+    }
+
+    // Who to suggest for the address being typed in a box (what follows its last ; or ,), from people ranked as Store.People
+    // ranks them: with nothing typed yet the 5 that mail goes to most, else up to 8 whose address, name or a word of the name
+    // starts with what was typed. Anyone already in the box is left out, and so is an address typed in full: nothing is left
+    // to fill in, and an open list would take the click meant for the box below.
+    public static List<Person> Suggest(IReadOnlyList<Person> people, string field)
+    {
+        var cut = field.LastIndexOfAny([';', ',']);
+        var typed = field[(cut + 1)..].Trim();
+        var already = field[..Math.Max(cut, 0)].Split([';', ',']).Select(s => MailAddress.TryCreate(s.Trim(), out var a) ? a.Address : "").Append(typed).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return [.. people.Where(p => !already.Contains(p.Address) && (typed == "" || Starts(p, typed))).Take(typed == "" ? 5 : 8)];
+    }
+
+    static bool Starts(Person p, string typed) =>
+        p.Address.StartsWith(typed, StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith(typed, StringComparison.OrdinalIgnoreCase)
+        || p.Name.Split([' ', '-', '.', ',', '(', ')', '"', '\'']).Any(w => w.StartsWith(typed, StringComparison.OrdinalIgnoreCase));
+
+    // The box with the address being typed swapped for the person picked, and ; after it for the next one.
+    public static string Pick(string field, Person p)
+    {
+        var cut = field.LastIndexOfAny([';', ',']);
+        return field[..(cut + 1)] + (cut >= 0 ? " " : "") + (MailAddress.TryCreate(p.Address, p.Name, out var a) ? Show(a) : p.Address) + "; ";
     }
 
     // The whole message for Gmail's send call (RFC 5322): Bcc stays in, Gmail delivers to it and takes it out of what others get.
