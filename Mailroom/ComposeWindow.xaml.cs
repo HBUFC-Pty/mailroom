@@ -47,6 +47,9 @@ public sealed partial class ComposeWindow : Window
             // below and takes the next click.
             b.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) => Suggest(b)), true); // handled too: the text box marks its taps handled
             b.TextChanged += (_, e) => { if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) Suggest(b); };
+            // That comes once typing pauses (about 150 ms), so an open list also follows each key: a list left showing who matched
+            // a few keys ago, or one still closing, takes a click meant for the box below.
+            b.Loaded += (_, _) => { if (Inner(b) is { } t) t.TextChanged += (_, _) => { if (b.IsSuggestionListOpen) Suggest(b); }; };
             b.QuerySubmitted += Address_QuerySubmitted;
         }
         ExtendsContentIntoTitleBar = true;
