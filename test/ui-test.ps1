@@ -202,6 +202,15 @@ function Field($name) {
         (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)))))
 }
 function Value($name) { (Field $name).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+# The suggestions open under an address box (UI Automation shows each twice; the copies on screen count), and their names,
+# as a screen reader says them ("Ana Smith, ana@club.example"), each once. Waits up to 3 seconds for the first to show.
+function SuggestionItems {
+    @($win.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))) | Where-Object { -not $_.Current.BoundingRectangle.IsEmpty })
+}
+function Suggestions {
+    for ($i = 0; $i -lt 10 -and (SuggestionItems).Count -eq 0; $i++) { Start-Sleep -Milliseconds 300 }
+    @(SuggestionItems | ForEach-Object { $_.Current.Name } | Select-Object -Unique)
+}
 function Texts { @($win.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name }) }
 # Some text in the window starts with these words, within 3 seconds.
 function Says($start) {
@@ -432,7 +441,17 @@ $tests = [ordered]@{
         Main
         Click (Named 'New mail') 'New mail'
         Compose 'New message' | Out-Null
-        Click (Field 'To') 'To'; Typed 'ana@example.com'
+        # Address suggestions, from the demo's sent mail: To lists the 5 people mail goes to most, a letter narrows them to
+        # names and addresses starting with it, and a click puts that person in To. The window putting the caret in To opens no list.
+        Check 'no list until To is clicked' ((Suggestions).Count -eq 0) ((Suggestions) -join ' | ')
+        Click (Field 'To') 'To'
+        $list = @(Suggestions) # @(): one name comes back as a string, and [0] of a string is its first letter
+        Check 'To suggests the 5 people mail goes to most, most first' ($list.Count -eq 5 -and $list[0] -like 'Ana Smith, *' -and $list[1] -like 'Ben Jones, *') ($list -join ' | ')
+        Typed 'b'
+        $list = @(Suggestions)
+        Check 'a typed letter narrows them' ($list.Count -eq 1 -and $list[0] -eq 'Ben Jones, ben@club.example') ($list -join ' | ')
+        Click (SuggestionItems | Where-Object { $_.Current.Name -like 'Ben Jones, *' } | Select-Object -First 1) 'the suggestion Ben Jones'
+        Check 'a click on one puts that person in To, and the list closes' ((Value 'To') -eq 'Ben Jones <ben@club.example>; ' -and (Suggestions).Count -eq 0) "To: $(Value 'To'), list: $((Suggestions) -join ' | ')"
         Click (Field 'Subject') 'Subject'; Typed 'Kit sizes'
         Click (Named 'Attach file') 'Attach'
         Check 'Attach opens the Windows open box' (Dialog 'Open' $sizes { Click (Named 'Attach file') 'Attach, once more' }) ''

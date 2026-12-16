@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -7,6 +8,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace Mailroom;
 
@@ -24,16 +27,31 @@ public sealed partial class ComposeWindow : Window
 
     readonly Draft start;
     readonly Func<Draft, Task> send;
+    readonly IReadOnlyList<Person> people;
     readonly List<Attachment> files;
     string startHtml = "";
     bool done; // sent or discarded: close without asking
 
-    public ComposeWindow(IReadOnlyList<Account> senders, Draft start, Func<Draft, Task> send)
+    // people: who mail goes to, ranked (Store.People), suggested in To, Cc and Bcc.
+    public ComposeWindow(IReadOnlyList<Account> senders, Draft start, Func<Draft, Task> send, IReadOnlyList<Person> people)
     {
         this.start = start;
         this.send = send;
+        this.people = people;
         files = [.. start.Files ?? []];
         InitializeComponent();
+        foreach (var b in new[] { ToBox, CcBox, BccBox })
+        {
+            // The list opens when a box is clicked, and follows what is typed. Not on focus alone: the window puts the caret in To
+            // itself once the body has loaded, which can be after a click elsewhere, and a list opened then covers the boxes
+            // below and takes the next click.
+            b.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) => Suggest(b)), true); // handled too: the text box marks its taps handled
+            b.TextChanged += (_, e) => { if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) Suggest(b); };
+            // That comes once typing pauses (about 150 ms), so an open list also follows each key: a list left showing who matched
+            // a few keys ago, or one still closing, takes a click meant for the box below.
+            b.Loaded += (_, _) => { if (Inner(b) is { } t) t.TextChanged += (_, _) => { if (b.IsSuggestionListOpen) Suggest(b); }; };
+            b.QuerySubmitted += Address_QuerySubmitted;
+        }
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Mailroom.ico"));
@@ -180,6 +198,37 @@ public sealed partial class ComposeWindow : Window
             });
         }
         FilesBar.Visibility = files.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // The people to suggest for what is being typed in an address box; none closes its list.
+    void Suggest(AutoSuggestBox b)
+    {
+        var list = Compose.Suggest(people, b.Text);
+        b.ItemsSource = list;
+        b.IsSuggestionListOpen = list.Count > 0;
+    }
+
+    // A suggestion clicked, or Enter, which takes the one picked with the arrow keys or else the first: it goes in place of the
+    // address being typed, and the caret after it. Ctrl+Enter with no suggestion picked is Send here too.
+    void Address_QuerySubmitted(AutoSuggestBox b, AutoSuggestBoxQuerySubmittedEventArgs e)
+    {
+        if (e.ChosenSuggestion == null && InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down)) { Send_Click(b, null!); return; }
+        if ((e.ChosenSuggestion ?? (b.ItemsSource as List<Person>)?.FirstOrDefault()) is not Person p) return;
+        b.Text = Compose.Pick(b.Text, p);
+        b.ItemsSource = new List<Person>();
+        b.IsSuggestionListOpen = false;
+        if (Inner(b) is { } t) t.Select(t.Text.Length, 0);
+    }
+
+    // The text box inside an address box.
+    static TextBox? Inner(DependencyObject d)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++)
+        {
+            var c = VisualTreeHelper.GetChild(d, i);
+            if ((c as TextBox ?? Inner(c)) is { } t) return t;
+        }
+        return null;
     }
 
     void Subject_TextChanged(object sender, TextChangedEventArgs e) =>

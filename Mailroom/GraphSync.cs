@@ -13,7 +13,7 @@ public sealed class GraphSync
     public static readonly string ClientId = "d551f7d1-26dd-4c52-94ff-12f6f7ebb93c";
 
     static readonly string[] Scopes = ["Mail.ReadWrite"];
-    const string Select = "subject,from,toRecipients,receivedDateTime,bodyPreview,isRead,flag";
+    const string Select = "subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,isRead,flag";
 
     readonly Store store;
     readonly IPublicClientApplication msal;
