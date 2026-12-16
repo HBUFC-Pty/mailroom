@@ -16,7 +16,9 @@ if ($LASTEXITCODE) { throw 'Build failed, nothing installed' }
 $old = @(Get-Process Mailroom -ErrorAction SilentlyContinue | Where-Object Path -like "$dest\*")
 $old | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 if ($old) { Start-Process (Join-Path $stage 'Mailroom.exe') '--quit' -Wait }
-$old | ForEach-Object { $_.WaitForExit(5000) | Out-Null }
+# Quitting can take several seconds, and a mail being written keeps Mailroom open. Stop before copying if it is still
+# open, so the installed version stays whole and running rather than half replaced and closed.
+$old | ForEach-Object { if (-not $_.WaitForExit(30000)) { throw 'Mailroom is still open, so nothing was changed. Close it, and any mail you are writing in it, then run this again.' } }
 # robocopy copies only the files that changed, prints only errors, and returns 8 or more when a file could not be copied
 robocopy $stage $dest /E /R:3 /W:1 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -ge 8) { throw 'Mailroom was not fully updated, most likely because it is open. Close it, then run this again.' }
