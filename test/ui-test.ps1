@@ -232,9 +232,11 @@ function Button($start) {
     $null
 }
 # The Windows file box Mailroom opened (Save As, Open): types a full path into it and presses Enter. It belongs to the
-# window that opened it, and UI Automation shows it inside that window.
-function Dialog($title, $path) {
-    for ($i = 0; $i -lt 20; $i++) {
+# window that opened it, and UI Automation shows it inside that window. $again, if given, is the click that opens it, made
+# once more when no box came in 5 seconds: GitHub's machines have lost that click (no box, and the window took Send next).
+function Dialog($title, $path, $again) {
+    for ($i = 0; $i -lt 40; $i++) {
+        if ($i -eq 20) { if ($again) { & $again } else { break } }
         $d = $win.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $title)))
         if ($d) {
             $keep = $hwnd; $script:hwnd = [IntPtr]$d.Current.NativeWindowHandle
@@ -433,7 +435,7 @@ $tests = [ordered]@{
         Click (Field 'To') 'To'; Typed 'ana@example.com'
         Click (Field 'Subject') 'Subject'; Typed 'Kit sizes'
         Click (Named 'Attach file') 'Attach'
-        Check 'Attach opens the Windows open box' (Dialog 'Open' $sizes) ''
+        Check 'Attach opens the Windows open box' (Dialog 'Open' $sizes { Click (Named 'Attach file') 'Attach, once more' }) ''
         Check 'the picked file is attached' ($null -ne (Named 'Remove sizes.csv')) ((Buttons) -join ' | ')
         Click (Named 'Send') 'Send'
         Check 'Send with a file closes the window' (Shut) ''

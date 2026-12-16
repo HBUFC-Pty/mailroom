@@ -198,6 +198,9 @@ demo.ApplyOne("drafts", """{"id":"d1","subject":"Fixtures","from":{"emailAddress
 demo.ApplyOne("drafts", """{"id":"d1","isRead":true}""");
 Ok(demo.Message("d1") is { Who: "To: Ana, ben@club.example", Outgoing: true }, "a draft names its recipients, kept through a change");
 Ok(GmailSync.Names("\"Ana Smith\" <ana@club.example>, ben@club.example") == "Ana Smith, ben@club.example" && GmailSync.Names(null) == "", "gmail To header to names");
+// Spam against Gmail's lists: s1 unchanged, s2 read elsewhere, s3 unread again, s4 gone, s5 new; the rest stays as it is.
+var spamHere = new Dictionary<string, (bool, bool)> { ["g1:SPAM/s1"] = (false, false), ["g1:SPAM/s2"] = (false, false), ["g1:SPAM/s3"] = (true, false), ["g1:SPAM/s4"] = (true, false), ["g1:SPAM/s6"] = (true, false) };
+Ok(GmailSync.SpamToFetch(spamHere, ["s1", "s2", "s3", "s5", "s6"], ["s1", "s3", "s5"]).Order().SequenceEqual(["s2", "s3", "s4", "s5"]), "gmail spam: new, gone and read elsewhere are fetched again");
 
 // Mail stored before recipients were kept: Sent and Drafts load again (a Gmail account fills them, then carries on), the rest stays.
 var preTo = Path.Combine(Path.GetTempPath(), $"mailroom-preto-{Guid.NewGuid():N}.db");

@@ -186,9 +186,34 @@ public sealed class GmailSync
                 store.SetCursor(a.Id, null);
                 return;
             }
+            // Gmail's history was seen to leave out mail that lands straight in Spam (it came in, if at all, once read
+            // elsewhere). So Spam is held up against Gmail's own list each pass, in two list calls (10 quota units).
+            // ponytail: Spam only, where history was seen to fall short; Deleted Items the same way if it ever lags too
+            ids.UnionWith(SpamToFetch(store.States(F("SPAM")), await ListIds(token, "labelIds=SPAM", ct), await ListIds(token, "labelIds=SPAM&labelIds=UNREAD", ct)));
             await FetchAndSave(a, token, ids.ToList(), F, ct);
         }
         store.SetCursor(a.Id, next);
+    }
+
+    // Every message id Gmail lists for a search, all pages.
+    async Task<HashSet<string>> ListIds(string token, string query, CancellationToken ct)
+    {
+        var all = new HashSet<string>();
+        for (string? page = null; ;)
+        {
+            using var r = await CallAsync(token, $"messages?{query}&maxResults=500" + (page == null ? "" : "&pageToken=" + page), ct);
+            if (r.RootElement.TryGetProperty("messages", out var ms)) all.UnionWith(ms.EnumerateArray().Select(m => m.GetProperty("id").GetString()!));
+            page = r.RootElement.TryGetProperty("nextPageToken", out var pt) ? pt.GetString() : null;
+            if (page == null) return all;
+        }
+    }
+
+    // Spam mail to fetch again, from what is stored (row id "folder/message id") and Gmail's Spam and unread-in-Spam lists:
+    // new to Spam, read or unread elsewhere, or gone from it (moved out, or deleted after Gmail's 30 days).
+    public static IEnumerable<string> SpamToFetch(Dictionary<string, (bool Read, bool Flagged)> stored, HashSet<string> spam, HashSet<string> unread)
+    {
+        var here = stored.ToDictionary(x => x.Key[(x.Key.IndexOf('/') + 1)..], x => x.Value.Read);
+        return spam.Where(id => !here.TryGetValue(id, out var read) || read == unread.Contains(id)).Concat(here.Keys.Where(id => !spam.Contains(id)));
     }
 
     // Reads each message's labels and headers, 4 at a time to stay near Gmail's per-user quota (CallAsync backs off past it), and replaces its rows.
