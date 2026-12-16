@@ -252,8 +252,11 @@ function Dialog($title, $path, $again) {
 # The compose window in use has closed.
 function Shut { for ($i = 0; $i -lt 10; $i++) { if (-not [Input]::IsWindow($hwnd)) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
 function Main { $script:win = $main; $script:hwnd = $mainHwnd }
-# The open message must stay put: sampled 8 times over 1.6 seconds.
-function Steady($subject) {
+# The open message must be this one, given up to 5 seconds to open, then stay put: sampled 8 times over 1.6 seconds.
+# -Now: it is open already and must not change at all (no waiting: a message that left and came back would pass).
+function Steady($subject, [switch]$Now) {
+    $until = [DateTime]::Now.AddSeconds($(if ($Now) { 0 } else { 5 }))
+    while ((Open) -notlike "*$subject*") { if ([DateTime]::Now -ge $until) { return $false }; Start-Sleep -Milliseconds 200 }
     for ($i = 0; $i -lt 8; $i++) { if ((Open) -notlike "*$subject*") { return $false }; Start-Sleep -Milliseconds 200 }
     $true
 }
@@ -268,7 +271,16 @@ function Shot($what) {
     $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($s.Location, [System.Drawing.Point]::Empty, $s.Size); $g.Dispose()
     $bmp.Save((Join-Path $ShotsTo ('{0:00} {1}.png' -f $script:failed, ($what -replace '[^\w ,-]', ''))), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 }
-function Check($what, [bool]$ok, $seen = '') {
+# $ok as a { block } is asked again every 300 ms for up to 5 seconds: for what a click or key brings about, which GitHub's
+# machines (drawing without a graphics card) can take seconds to show. A { block } for $seen is read once that is over.
+# What must not happen, or must stay as it is, is a plain value, read once: waiting could let a wrong moment pass.
+function Check($what, $ok, $seen = '') {
+    if ($ok -is [scriptblock]) {
+        $__ask = $ok; $__until = [DateTime]::Now.AddSeconds(5)
+        do { $ok = try { [bool](& $__ask) } catch { $false }; if (-not $ok) { Start-Sleep -Milliseconds 300 } } until ($ok -or [DateTime]::Now -gt $__until)
+    }
+    else { $ok = [bool]$ok }
+    if ($seen -is [scriptblock]) { $seen = try { & $seen } catch { $_.Exception.Message } }
     if (-not $ok) { $script:failed++; Shot $what }
     Write-Host ('{0}  {1}{2}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $what, $(if ($ok) { '' } else { "   (saw: $seen)" }))
 }
@@ -279,20 +291,20 @@ $pitch = 'Pitch 2 closed on Saturday'; $news = 'This month in local football'; $
 $tests = [ordered]@{
     # Changes go through, as with a signed-in account.
     '--demo' = {
-        Check 'opens the newest message at start' ((Open) -like "*$agenda*") (Open)
+        Check 'opens the newest message at start' { (Open) -like "*$agenda*" } { Open }
         Check 'does not mark it read by itself' (Unread (Open)) (Open)
-        Check 'two unread to start' ((Count 'All inboxes') -eq 2) (Count 'All inboxes')
+        Check 'two unread to start' { (Count 'All inboxes') -eq 2 } { Count 'All inboxes' }
 
         Click (Row $booking) 'an unread message' -Watch
         Check 'message rows below the clicked one hold still' ($moved[0] -eq 0) "$($moved[0]) changes"
         Check 'folder pane updates its counts without redrawing' ($moved[1] -le 1) "$($moved[1]) changes"
         Check 'clicked message opens and stays open' (Steady $booking) (Open)
-        Check 'clicked message is marked read' (-not (Unread (Open))) (Open)
+        Check 'clicked message is marked read' { -not (Unread (Open)) } { Open }
         Key 0x28  # Down arrow, straight after the click: the keyboard must still be on the list
         Check 'Down arrow works straight after marking read' (Steady $quote) (Open)
         Key 0x26
         Check 'the other unread message stays unread' (Unread (Row $agenda).Current.Name) (Row $agenda).Current.Name
-        Check 'unread count drops to 1' ((Count 'All inboxes') -eq 1) (Count 'All inboxes')
+        Check 'unread count drops to 1' { (Count 'All inboxes') -eq 1 } { Count 'All inboxes' }
 
         Click (Row $quote) 'a read message'
         Check 'a read message opens and stays open' (Steady $quote) (Open)
@@ -302,41 +314,40 @@ $tests = [ordered]@{
         Check 'Down arrow opens the message below' (Steady $quote) (Open)
 
         Click (Named 'Flag') 'Flag'
-        Check 'Flag flags it' ((Open) -match ', flagged$') (Open)
-        Check 'button now says Unflag' ($null -ne (Named 'Unflag')) ''
-        Check 'still open after Flag' (Steady $quote) (Open)
+        Check 'Flag flags it' { (Open) -match ', flagged$' } { Open }
+        Check 'button now says Unflag' { $null -ne (Named 'Unflag') } ''
+        Check 'still open after Flag' (Steady $quote -Now) (Open)
 
         Click (Named 'Mark read or unread') 'Mark read or unread'
-        Check 'Mark unread makes it unread' (Unread (Open)) (Open)
+        Check 'Mark unread makes it unread' { Unread (Open) } { Open }
 
         # The list's order: Unread puts unread mail on top (each part newest first), Newest first puts it back.
+        function Order { @(Rows | ForEach-Object { $_.Current.Name }) }
         Click (Named 'Unread first') 'Unread'
-        $order = @(Rows | ForEach-Object { $_.Current.Name })
-        Check 'Unread puts unread mail on top' ($order[0] -like "*$agenda*" -and $order[1] -like "*$quote*" -and $order[2] -like "*$booking*") ($order -join ' | ')
+        Check 'Unread puts unread mail on top' { $o = @(Order); $o[0] -like "*$agenda*" -and $o[1] -like "*$quote*" -and $o[2] -like "*$booking*" } { (Order) -join ' | ' }
         Click (Named 'Newest first') 'Newest first'
-        $order = @(Rows | ForEach-Object { $_.Current.Name })
-        Check 'Newest first puts it back' ($order[1] -like "*$booking*" -and $order[2] -like "*$quote*") ($order -join ' | ')
-        Check 'the open message stays open as the order changes' (Steady $quote) (Open)
+        Check 'Newest first puts it back' { $o = @(Order); $o[1] -like "*$booking*" -and $o[2] -like "*$quote*" } { (Order) -join ' | ' }
+        Check 'the open message stays open as the order changes' (Steady $quote -Now) (Open)
 
         Click (Row $quote) 'the open message'
-        Check 'clicking the open unread message marks it read' (-not (Unread (Open))) (Open)
+        Check 'clicking the open unread message marks it read' { -not (Unread (Open)) } { Open }
 
         Click (Named 'Delete') 'Delete'
-        Check 'Delete takes it out of the list' ($null -eq (Row $quote)) ''
+        Check 'Delete takes it out of the list' { $null -eq (Row $quote) } ''
         Check 'the next message opens' (Steady $pitch) (Open)
         Click (Named 'Archive') 'Archive'
-        Check 'Archive takes it out of the list' ($null -eq (Row $pitch)) ''
+        Check 'Archive takes it out of the list' { $null -eq (Row $pitch) } ''
         Check 'the next message opens after Archive' (Steady $news) (Open)
 
         Click (Named 'Move') 'Move'
         Click (MenuItem 'Archive') 'Move menu: Archive'
-        Check 'Move to Archive takes it out of the list' ($null -eq (Row $news)) ''
+        Check 'Move to Archive takes it out of the list' { $null -eq (Row $news) } ''
         Check 'the next message opens after Move' (Steady $invoice) (Open)
 
         Click (Folder 'Archive') 'Archive folder'
-        Check 'Archive folder holds the archived and moved mail' ($null -ne (Row $pitch) -and $null -ne (Row $news)) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
-        $title = $win.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'ListTitle'))).Current.Name
-        Check 'the list is titled with the folder name alone' ($title -eq 'Archive') $title
+        Check 'Archive folder holds the archived and moved mail' { $null -ne (Row $pitch) -and $null -ne (Row $news) } { (Order) -join ' | ' }
+        function ListTitle { $win.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'ListTitle'))).Current.Name }
+        Check 'the list is titled with the folder name alone' { (ListTitle) -eq 'Archive' } { ListTitle }
 
         # Unsubscribing: the newsletter's list is left by email, which the demo files in Sent Items (checked there below).
         Click (Row $pitch) $pitch
@@ -345,15 +356,14 @@ $tests = [ordered]@{
         Click (Named 'Unsubscribe from this list') 'Unsubscribe'
         Check 'Unsubscribe says what it will do first' (Says 'Mailroom sends an email to unsubscribe@example.com') ((Texts | Where-Object { $_ -like 'Mailroom*' }) -join ' | ')
         Click (Named 'Unsubscribe') 'the box: Unsubscribe'
-        for ($i = 0; $i -lt 10 -and -not (Named 'Unsubscribed from this list'); $i++) { Start-Sleep -Milliseconds 300 }
-        Check 'then the button says it is done' ($null -ne (Named 'Unsubscribed from this list')) ((Buttons | Where-Object { $_ -like 'Unsub*' }) -join ' | ')
+        Check 'then the button says it is done' { $null -ne (Named 'Unsubscribed from this list') } { (Buttons | Where-Object { $_ -like 'Unsub*' }) -join ' | ' }
 
         # Writing mail: a new message typed and sent, then an answer and a forward opened and closed.
         Click (Named 'New mail') 'New mail'
         Check 'New mail opens a compose window' (Compose 'New message') ''
         Click (Field 'To') 'To'; Typed 'ana@example.com'
         Click (Field 'Subject') 'Subject'; Typed 'Kit order'
-        Check 'the compose window takes the subject as its title' ($win.Current.Name -eq 'Kit order') $win.Current.Name
+        Check 'the compose window takes the subject as its title' { $win.Current.Name -eq 'Kit order' } { $win.Current.Name }
         Click (Named 'Message body') 'the message body'; Typed 'Forty tops, please.'
         Typed '^a'
         Click (Named 'Bold') 'Bold'
@@ -361,14 +371,14 @@ $tests = [ordered]@{
         Check 'Send closes the compose window' (Shut) ''
         Main
         Click (Folder 'Sent Items') 'Sent Items'
-        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
-        Check 'so is the email that left the newsletter list' ($null -ne (Row 'To: unsubscribe@example.com, Unsubscribe')) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        Check 'the sent mail is in Sent Items, to whom it went' { (Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*' } { (Order) -join ' | ' }
+        Check 'so is the email that left the newsletter list' { $null -ne (Row 'To: unsubscribe@example.com, Unsubscribe') } { (Order) -join ' | ' }
 
         Click (Folder 'Archive') 'Archive folder'
         Click (Row $pitch) 'a message to answer'
         Click (Named 'Reply all') 'Reply all'
         Check 'Reply all opens with RE: and the subject' (Compose "RE: $pitch") ''
-        Check 'Reply all goes to the sender and leaves me out' ((Value 'To') -eq 'Groundskeeper <sender@example.com>' -and (Value 'Cc') -eq '') "To: $(Value 'To'), Cc: $(Value 'Cc')"
+        Check 'Reply all goes to the sender and leaves me out' { (Value 'To') -eq 'Groundskeeper <sender@example.com>' -and (Value 'Cc') -eq '' } { "To: $(Value 'To'), Cc: $(Value 'Cc')" }
         Click (Named 'Discard message') 'Discard'
         Check 'an untouched reply closes without asking' (Shut) ''
         Main
@@ -381,50 +391,50 @@ $tests = [ordered]@{
         # Hiding a folder: it goes into a closed [hidden] group, which opens and closes when picked; Show folder puts it back.
         Click (Folder 'Drafts') 'Drafts' -Right
         Click (MenuItem 'Hide folder') 'folder menu: Hide folder'
-        Check 'Hide folder takes it out of the pane, into a closed [hidden]' ($null -eq (Folder 'Drafts') -and (HiddenRow).Current.Name -eq '[hidden], 1 folder, closed') (HiddenRow).Current.Name
+        Check 'Hide folder takes it out of the pane, into a closed [hidden]' { $null -eq (Folder 'Drafts') -and (HiddenRow).Current.Name -eq '[hidden], 1 folder, closed' } { (HiddenRow).Current.Name }
         Click (HiddenRow) '[hidden]'
-        Check 'picking [hidden] opens it and keeps the open folder' ($null -ne (Folder 'Drafts') -and (HiddenRow).Current.Name -like '*, open' -and (OpenFolder) -like 'Archive*') "$((HiddenRow).Current.Name); open: $(OpenFolder)"
+        Check 'picking [hidden] opens it and keeps the open folder' { $null -ne (Folder 'Drafts') -and (HiddenRow).Current.Name -like '*, open' -and (OpenFolder) -like 'Archive*' } { "$((HiddenRow).Current.Name); open: $(OpenFolder)" }
         Click (Folder 'Drafts') 'the hidden Drafts folder'
         Click (HiddenRow) '[hidden]'
-        Check 'closing [hidden] around the open folder goes to All inboxes' ($null -eq (Folder 'Drafts') -and (OpenFolder) -like 'All inboxes*') "open: $(OpenFolder)"
+        Check 'closing [hidden] around the open folder goes to All inboxes' { $null -eq (Folder 'Drafts') -and (OpenFolder) -like 'All inboxes*' } { "open: $(OpenFolder)" }
         Click (HiddenRow) '[hidden]'
         Click (Folder 'Drafts') 'Drafts' -Right
         Click (MenuItem 'Show folder') 'folder menu: Show folder'
-        Check 'Show folder puts it back, and [hidden] goes' ($null -ne (Folder 'Drafts') -and $null -eq (HiddenRow)) ''
+        Check 'Show folder puts it back, and [hidden] goes' { $null -ne (Folder 'Drafts') -and $null -eq (HiddenRow) } ''
 
         # Collapsing an account: double-click its name and its folders go, along with the open one; right-click, Expand brings them back.
         # The name's row stays the same row throughout: a replaced row fades out and back in, so the name looked to jump.
         Click (Folder 'Archive') 'Archive'
         $accountRow = (Folder 'demo@example.com').GetRuntimeId() -join '.'
         Click (Folder 'demo@example.com') 'the account name' -Double
-        Check 'double-clicking the account collapses it and goes to All inboxes' ($null -eq (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -like '*, collapsed' -and (OpenFolder) -like 'All inboxes*') "$((Folder 'demo@example.com').Current.Name); open: $(OpenFolder)"
+        Check 'double-clicking the account collapses it and goes to All inboxes' { $null -eq (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -like '*, collapsed' -and (OpenFolder) -like 'All inboxes*' } { "$((Folder 'demo@example.com').Current.Name); open: $(OpenFolder)" }
         Click (Folder 'demo@example.com') 'the account name' -Right
         Click (MenuItem 'Expand') 'account menu: Expand'
-        Check 'right-click, Expand brings its folders back' ($null -ne (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -notlike '*collapsed*') (Folder 'demo@example.com').Current.Name
+        Check 'right-click, Expand brings its folders back' { $null -ne (Folder 'Inbox') -and (Folder 'demo@example.com').Current.Name -notlike '*collapsed*' } { (Folder 'demo@example.com').Current.Name }
         Check 'the account name stays put as it collapses and expands' ($accountRow -eq ((Folder 'demo@example.com').GetRuntimeId() -join '.')) 'its row was replaced'
 
         # Trusted senders: Always show from this sender loads the pictures now and whenever their mail opens; Stop trusting undoes it.
         Click (Folder 'All inboxes') 'All inboxes'
         Click (Row $agenda) 'a message with a remote picture'
-        Check 'pictures blocked at first' ((Says 'Pictures in this message are blocked') -and $null -ne (Named 'Show pictures')) ((Texts) -join ' | ')
+        Check 'pictures blocked at first' { (Says 'Pictures in this message are blocked') -and $null -ne (Named 'Show pictures') } { (Texts) -join ' | ' }
         Click (Named 'Always show from this sender') 'Always show from this sender'
-        Check 'trusting the sender shows their pictures' ((Says 'Pictures are shown because you trust sender@example.com') -and $null -eq (Named 'Show pictures')) ((Texts) -join ' | ')
+        Check 'trusting the sender shows their pictures' { (Says 'Pictures are shown because you trust sender@example.com') -and $null -eq (Named 'Show pictures') } { (Texts) -join ' | ' }
         Click (Row $booking) 'another message'
         Click (Row $agenda) 'the message with the picture again'
-        Check 'opened again, its pictures load at once' ((Says 'Pictures are shown because you trust') -and $null -eq (Named 'Show pictures')) ((Texts) -join ' | ')
+        Check 'opened again, its pictures load at once' { (Says 'Pictures are shown because you trust') -and $null -eq (Named 'Show pictures') } { (Texts) -join ' | ' }
         Click (Named 'Stop trusting') 'Stop trusting'
-        Check 'Stop trusting blocks them again' ((Says 'Pictures in this message are blocked') -and $null -ne (Named 'Show pictures')) ((Texts) -join ' | ')
+        Check 'Stop trusting blocks them again' { (Says 'Pictures in this message are blocked') -and $null -ne (Named 'Show pictures') } { (Texts) -join ' | ' }
 
         # Attachments: a received file saved with Save as; a forward takes the file along; a picked file goes with new mail.
         Click (Row $invoice) 'a message with a file'
-        Check 'its file shows, with its size' ($null -ne (Button 'Receipt 2026-118.pdf, ')) ((Buttons) -join ' | ')
+        Check 'its file shows, with its size' { $null -ne (Button 'Receipt 2026-118.pdf, ') } { (Buttons) -join ' | ' }
         Click (Button 'Receipt 2026-118.pdf') 'the file' -Right
         Click (MenuItem 'Save as') 'file menu: Save as'
         $saved = Join-Path $scratch 'Receipt saved.pdf'
         Check 'Save as opens the Windows save box' (Dialog 'Save As' $saved) ''
-        $bytes = if (Test-Path $saved) { [IO.File]::ReadAllBytes($saved) } else { @() }
-        Check 'the file is saved whole' ($bytes.Length -gt 100 -and [Text.Encoding]::ASCII.GetString($bytes, 0, 5) -eq '%PDF-' -and [Text.Encoding]::ASCII.GetString($bytes).TrimEnd() -like '*%%EOF') "$($bytes.Length) bytes"
-        Check 'and marked as from the internet' ((Get-Content $saved -Stream Zone.Identifier -ErrorAction SilentlyContinue) -contains 'ZoneId=3') ''
+        function Saved { if (Test-Path $saved) { , [IO.File]::ReadAllBytes($saved) } else { , [byte[]]@() } }
+        Check 'the file is saved whole' { $b = Saved; $b.Length -gt 100 -and [Text.Encoding]::ASCII.GetString($b, 0, 5) -eq '%PDF-' -and [Text.Encoding]::ASCII.GetString($b).TrimEnd() -like '*%%EOF' } { "$((Saved).Length) bytes" }
+        Check 'and marked as from the internet' { (Get-Content $saved -Stream Zone.Identifier -ErrorAction SilentlyContinue) -contains 'ZoneId=3' } ''
         Click (Named 'Forward') 'Forward'
         Check 'Forward takes the file along' ((Compose "FW: $invoice") -and $null -ne (Named 'Remove Receipt 2026-118.pdf')) ((Buttons) -join ' | ')
         Click (Named 'Discard message') 'Discard'
@@ -436,13 +446,13 @@ $tests = [ordered]@{
         Click (Field 'Subject') 'Subject'; Typed 'Kit sizes'
         Click (Named 'Attach file') 'Attach'
         Check 'Attach opens the Windows open box' (Dialog 'Open' $sizes { Click (Named 'Attach file') 'Attach, once more' }) ''
-        Check 'the picked file is attached' ($null -ne (Named 'Remove sizes.csv')) ((Buttons) -join ' | ')
+        Check 'the picked file is attached' { $null -ne (Named 'Remove sizes.csv') } { (Buttons) -join ' | ' }
         Click (Named 'Send') 'Send'
         Check 'Send with a file closes the window' (Shut) ''
         Main
         Click (Folder 'Sent Items') 'Sent Items'
         Click (Row 'Kit sizes') 'the sent mail with a file'
-        Check 'the sent copy lists the file' ($null -ne (Button 'sizes.csv, 21 bytes')) ((Buttons) -join ' | ')
+        Check 'the sent copy lists the file' { $null -ne (Button 'sizes.csv, 21 bytes') } { (Buttons) -join ' | ' }
 
         # The calendar, in place of the mail panes: the demo's events on their days, a task on the day it is due, and beside
         # them To do: tasks with no date and flagged mail, which opens in Mail when picked.
@@ -451,18 +461,18 @@ $tests = [ordered]@{
         Click (Row $agenda) $agenda
         Click (Named 'Flag') 'Flag'
         Click (Named 'Calendar') 'Calendar'
-        Check 'Calendar opens on this week, in place of the mail, with today''s events' ($null -eq (Named 'Messages') -and $null -ne (Button 'Training, ') -and $null -ne (Button 'Kit fitting, ')) ((Buttons) -join ' | ')
+        Check 'Calendar opens on this week, in place of the mail, with today''s events' { $null -eq (Named 'Messages') -and $null -ne (Button 'Training, ') -and $null -ne (Button 'Kit fitting, ') } { (Buttons) -join ' | ' }
         Click (Named 'Month') 'Month'
-        Check 'Month shows tomorrow''s meeting and the task on its day' ($null -ne (Button 'Committee meeting, ') -and $null -ne (Button 'To do: Send the kit order')) ((Buttons) -join ' | ')
+        Check 'Month shows tomorrow''s meeting and the task on its day' { $null -ne (Button 'Committee meeting, ') -and $null -ne (Button 'To do: Send the kit order') } { (Buttons) -join ' | ' }
         Click (Named 'Day') 'Day'
         Click (Named 'Next') 'Next'
-        Check 'Day, then Next: tomorrow, with only its meeting' ($null -ne (Button 'Committee meeting, ') -and $null -eq (Button 'Training, ')) ((Buttons) -join ' | ')
+        Check 'Day, then Next: tomorrow, with only its meeting' { $null -ne (Button 'Committee meeting, ') -and $null -eq (Button 'Training, ') } { (Buttons) -join ' | ' }
         Click (Named 'Today') 'Today'
         Click (Named 'Week') 'Week'
-        $todo = @(ToDo | ForEach-Object { $_.Current.Name })
-        Check 'To do lists the task with no date and the flagged mail' ($todo -contains 'Book the minibus, to do, For the away game' -and $todo -contains "$agenda, flagged mail from Weekly planning") ($todo -join ' | ')
+        function ToDoNames { @(ToDo | ForEach-Object { $_.Current.Name }) }
+        Check 'To do lists the task with no date and the flagged mail' { $t = @(ToDoNames); $t -contains 'Book the minibus, to do, For the away game' -and $t -contains "$agenda, flagged mail from Weekly planning" } { (ToDoNames) -join ' | ' }
         Click (ToDo | Where-Object { $_.Current.Name -like "$agenda,*" }) 'the flagged mail in To do'
-        Check 'picking flagged mail opens it in Mail' ($null -ne (Named 'Messages') -and (Steady $agenda)) (Open)
+        Check 'picking flagged mail opens it in Mail' { $null -ne (Named 'Messages') -and (Steady $agenda) } { Open }
         Click (Named 'Flag') 'Unflag'
 
         # Switching mail, filmed in the reading pane: the header and the mail's text change together, once a switch. When
@@ -493,10 +503,14 @@ $tests = [ordered]@{
         Check 'tray: clicking the icon shows the window' (Shown) ''
         Typed '%{F4}'; Hidden | Out-Null
         [Input]::PostMessage($hwnd, 0x8001, [IntPtr]1, [IntPtr]0x205) | Out-Null  # a right-click (WM_RBUTTONUP)
-        Start-Sleep -Milliseconds 800
-        $menuWin = $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.AndCondition(
-            (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)),
-            (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, '#32768')))))
+        # Up to 5 seconds for the menu: on GitHub's machines it once took longer than the 0.8 s this used to give it.
+        for ($i = 0; $i -lt 25; $i++) {
+            Start-Sleep -Milliseconds 200
+            $menuWin = $A::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.AndCondition(
+                (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)),
+                (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, '#32768')))))
+            if ($menuWin) { break }
+        }
         $items = if ($menuWin) { [Input]::MenuItems([IntPtr]$menuWin.Current.NativeWindowHandle) } else { 'no menu' }
         Check 'tray: right-clicking the icon offers Open Mailroom and Quit Mailroom' ($items -eq 'Open Mailroom|Quit Mailroom|') $items
         if ($menuWin) {
@@ -508,19 +522,19 @@ $tests = [ordered]@{
         Typed '%{F4}'; Hidden | Out-Null
         $again = Start-Process $exe '--demo' -PassThru -Wait
         Check 'tray: starting it again shows the same window, and the second start ends' ((Shown) -and $again.ExitCode -eq 0) "visible: $([Input]::IsWindowVisible($hwnd)), second start's exit code: $($again.ExitCode)"
-        Check 'tray: the window comes back as it was' ((Open) -like "*$agenda*") (Open)
+        Check 'tray: the window comes back as it was' { (Open) -like "*$agenda*" } { Open }
     }
     # Every change fails, as with no connection: what was shown must come back.
     '--demo --demo-offline' = {
         Click (Row $booking) 'an unread message'
         Check 'offline: clicked message opens and stays open' (Steady $booking) (Open)
-        Check 'offline: it goes back to unread' (Unread (Open)) (Open)
-        Check 'offline: unread count stays 2' ((Count 'All inboxes') -eq 2) (Count 'All inboxes')
+        Check 'offline: it goes back to unread' { Unread (Open) } { Open }
+        Check 'offline: unread count stays 2' { (Count 'All inboxes') -eq 2 } { Count 'All inboxes' }
         # ponytail: the status bar's "did not go through" is not checked: UI Automation cannot see the status bar yet
         Click (Named 'Flag') 'Flag'
-        Check 'offline: Flag leaves it unflagged and open' ((Open) -notmatch ', flagged$' -and (Steady $booking)) (Open)
+        Check 'offline: Flag leaves it unflagged and open' { (Open) -notmatch ', flagged$' -and (Steady $booking) } { Open }
         Click (Named 'Delete') 'Delete'
-        Check 'offline: Delete puts it back' ($null -ne (Row $booking)) ''
+        Check 'offline: Delete puts it back' { $null -ne (Row $booking) } ''
         Check 'offline: and opens it again' (Steady $booking) (Open)
         Click (Row $quote) 'a read message'
         Check 'offline: the next click opens that one and it stays' (Steady $quote) (Open)
@@ -535,7 +549,7 @@ $tests = [ordered]@{
         Check 'offline: a failed send leaves the window open, as typed' ([Input]::IsWindow($hwnd) -and (Value 'To') -eq 'ana@example.com' -and (Value 'Subject') -eq 'Kit order') "To: $(Value 'To'), Subject: $(Value 'Subject')"
         Check 'offline: it says it was not sent' (Says 'Not sent') ((Texts) -join ' | ')
         Click (Named 'Discard message') 'Discard'
-        Check 'offline: Discard asks first' ([Input]::IsWindow($hwnd) -and $null -ne (Named 'Discard')) ''
+        Check 'offline: Discard asks first' { [Input]::IsWindow($hwnd) -and $null -ne (Named 'Discard') } ''
         Click (Named 'Discard') 'Discard, in the question'
         Check 'offline: and closes once you say Discard' (Shut) ''
         Main
@@ -557,7 +571,7 @@ $tests = [ordered]@{
         [Input]::ShowWindow($hwnd, 9) | Out-Null  # restore
         Front
         Start-Sleep -Milliseconds 800
-        Check 'badge: switching back to Mailroom clears it' ($win.Current.Name -eq 'Mailroom') $win.Current.Name
+        Check 'badge: switching back to Mailroom clears it' { $win.Current.Name -eq 'Mailroom' } { $win.Current.Name }
         Check 'badge: the new mail is in the list, unread' (Unread (Row $new).Current.Name) (Row $new).Current.Name
 
         # The unread mail on top (what came in, then Agenda and booking), clicked one after another quickly, while the rows
@@ -572,7 +586,7 @@ $tests = [ordered]@{
         $jumps = $film.EndInvoke($job)[0]; $film.Dispose()
         Check "quick clicks: $($quick.Count) unread messages clicked, the rows below hold still" ($quick.Count -ge 4 -and $jumps -eq 0) "$($quick.Count) clicked, $jumps changes below"
         Start-Sleep -Milliseconds 800
-        Check 'quick clicks: every one of them is read' (@(Rows | Where-Object { Unread $_.Current.Name }).Count -eq 0) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        Check 'quick clicks: every one of them is read' { @(Rows | Where-Object { Unread $_.Current.Name }).Count -eq 0 } { (Rows | ForEach-Object { $_.Current.Name }) -join ' | ' }
     }
 }
 
