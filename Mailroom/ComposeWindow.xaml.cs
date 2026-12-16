@@ -42,9 +42,10 @@ public sealed partial class ComposeWindow : Window
         InitializeComponent();
         foreach (var b in new[] { ToBox, CcBox, BccBox })
         {
-            // The list opens when a box is clicked or reached, and follows what is typed.
-            b.GotFocus += (_, _) => Suggest(b);
-            b.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) => Suggest(b)), true); // a click on the box that has the caret already
+            // The list opens when a box is clicked, and follows what is typed. Not on focus alone: the window puts the caret in To
+            // itself once the body has loaded, which can be after a click elsewhere, and a list opened then covers the boxes
+            // below and takes the next click.
+            b.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) => Suggest(b)), true); // handled too: the text box marks its taps handled
             b.TextChanged += (_, e) => { if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) Suggest(b); };
             b.QuerySubmitted += Address_QuerySubmitted;
         }

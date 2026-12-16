@@ -442,7 +442,8 @@ $tests = [ordered]@{
         Click (Named 'New mail') 'New mail'
         Compose 'New message' | Out-Null
         # Address suggestions, from the demo's sent mail: To lists the 5 people mail goes to most, a letter narrows them to
-        # names and addresses starting with it, and a click puts that person in To.
+        # names and addresses starting with it, and a click puts that person in To. The window putting the caret in To opens no list.
+        Check 'no list until To is clicked' ((Suggestions).Count -eq 0) ((Suggestions) -join ' | ')
         Click (Field 'To') 'To'
         $list = Suggestions
         Check 'To suggests the 5 people mail goes to most, most first' ($list.Count -eq 5 -and $list[0] -like 'Ana Smith, *' -and $list[1] -like 'Ben Jones, *') ($list -join ' | ')
