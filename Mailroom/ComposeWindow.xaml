@@ -42,7 +42,7 @@
         </TitleBar>
 
         <Border Grid.Row="1" Margin="12,4,12,0" Padding="8,6" CornerRadius="8" Background="#D1242428" BorderBrush="#14FFFFFF" BorderThickness="1">
-            <StackPanel Orientation="Horizontal" Spacing="4">
+            <StackPanel x:Name="Tools" Orientation="Horizontal" Spacing="4">
                 <Button x:Name="SendButton" Style="{StaticResource AccentButtonStyle}" MinHeight="32" Padding="14,0" Click="Send_Click" AutomationProperties.Name="Send">
                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE724;" FontSize="14" /><TextBlock Text="Send" FontWeight="SemiBold" /></StackPanel>
                 </Button>
@@ -72,7 +72,7 @@
             </StackPanel>
         </Border>
 
-        <Grid Grid.Row="2" Margin="16,10,16,0" ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+        <Grid x:Name="Fields" Grid.Row="2" Margin="16,10,16,0" ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
             <TextBlock Text="From" Style="{StaticResource Label}" />
             <ComboBox x:Name="FromBox" Grid.Column="1" MinWidth="280" DisplayMemberPath="Email" AutomationProperties.Name="From" />
             <TextBlock Grid.Row="1" Text="To" Style="{StaticResource Label}" />
@@ -89,8 +89,12 @@
             </ScrollViewer>
         </Grid>
 
-        <!-- Shown under the body, but written before it: UI Automation finds nothing that comes after a WebView2. -->
-        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="16,8,16,10" FontSize="12" Foreground="#D6D6D6" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        <!-- Shown under the body, but written before it: UI Automation finds nothing that comes after a WebView2.
+             Undo shows while a sent mail waits to go, beside the seconds left. -->
+        <Grid Grid.Row="4" Margin="16,8,16,10" ColumnDefinitions="Auto,*">
+            <Button x:Name="UndoButton" Content="Undo" Margin="0,0,12,0" Click="Undo_Click" Visibility="Collapsed" AutomationProperties.Name="Undo" />
+            <TextBlock x:Name="StatusText" Grid.Column="1" FontSize="12" Foreground="#D6D6D6" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+        </Grid>
 
         <Border Grid.Row="3" Margin="12,10,12,0" CornerRadius="8" Background="White" BorderBrush="#14FFFFFF" BorderThickness="1">
             <WebView2 x:Name="Body" AutomationProperties.Name="Message body" />

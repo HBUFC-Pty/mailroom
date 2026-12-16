@@ -1,7 +1,7 @@
 ﻿<#
 Clicks through Mailroom's demo mailbox the way a person does, with real mouse clicks and key presses, and checks what the
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
-that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending, answering
+that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending (after its wait, and Undo in it), answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
 a sender, leaving a mailing list with Unsubscribe, putting unread mail first, attachments (saved through the Windows save box, attached through the open box, forwarded), the
 calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
@@ -212,9 +212,9 @@ function Suggestions {
     @(SuggestionItems | ForEach-Object { $_.Current.Name } | Select-Object -Unique)
 }
 function Texts { @($win.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name }) }
-# Some text in the window starts with these words, within 3 seconds.
-function Says($start) {
-    for ($i = 0; $i -lt 10; $i++) {
+# Some text in the window starts with these words, within 3 seconds (or $tries times 0.3 seconds).
+function Says($start, $tries = 10) {
+    for ($i = 0; $i -lt $tries; $i++) {
         if (Texts | Where-Object { $_ -like "$start*" }) { return $true }
         Start-Sleep -Milliseconds 300
     }
@@ -258,8 +258,8 @@ function Dialog($title, $path, $again) {
     }
     $false
 }
-# The compose window in use has closed.
-function Shut { for ($i = 0; $i -lt 10; $i++) { if (-not [Input]::IsWindow($hwnd)) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
+# The compose window in use has closed, within 3 seconds (or $tries times 0.3: a sent mail first waits 8 in the demo).
+function Shut($tries = 10) { for ($i = 0; $i -lt $tries; $i++) { if (-not [Input]::IsWindow($hwnd)) { return $true }; Start-Sleep -Milliseconds 300 }; $false }
 function Main { $script:win = $main; $script:hwnd = $mainHwnd }
 # The open message must stay put: sampled 8 times over 1.6 seconds.
 function Steady($subject) {
@@ -367,10 +367,14 @@ $tests = [ordered]@{
         Typed '^a'
         Click (Named 'Bold') 'Bold'
         Click (Named 'Send') 'Send'
-        Check 'Send closes the compose window' (Shut) ''
+        Check 'Send waits first, counting down, with Undo, and the message locked' ((Says 'Sending in') -and $null -ne (Named 'Undo') -and -not (Field 'To').Current.IsEnabled) ((Texts) -join ' | ')
+        Click (Named 'Undo') 'Undo'
+        Check 'Undo keeps the window, as typed, to change' ((Says 'Not sent.') -and [Input]::IsWindow($hwnd) -and (Field 'To').Current.IsEnabled -and (Value 'Subject') -eq 'Kit order' -and $null -eq (Named 'Undo')) ((Texts) -join ' | ')
+        Click (Named 'Send') 'Send, again'
+        Check 'Send closes the compose window once its wait is over' (Shut 40) ''
         Main
         Click (Folder 'Sent Items') 'Sent Items'
-        Check 'the sent mail is in Sent Items, to whom it went' ((Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*') ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
+        Check 'the sent mail is in Sent Items, to whom it went, once (Undo sent nothing)' ((Row 'Kit order').Current.Name -like 'To: ana@example.com, Kit order*' -and @(Rows | Where-Object { $_.Current.Name -like '*Kit order*' }).Count -eq 1) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
         Check 'so is the email that left the newsletter list' ($null -ne (Row 'To: unsubscribe@example.com, Unsubscribe')) ((Rows | ForEach-Object { $_.Current.Name }) -join ' | ')
 
         Click (Folder 'Archive') 'Archive folder'
@@ -457,7 +461,7 @@ $tests = [ordered]@{
         Check 'Attach opens the Windows open box' (Dialog 'Open' $sizes { Click (Named 'Attach file') 'Attach, once more' }) ''
         Check 'the picked file is attached' ($null -ne (Named 'Remove sizes.csv')) ((Buttons) -join ' | ')
         Click (Named 'Send') 'Send'
-        Check 'Send with a file closes the window' (Shut) ''
+        Check 'Send with a file closes the window once its wait is over' (Shut 40) ''
         Main
         Click (Folder 'Sent Items') 'Sent Items'
         Click (Row 'Kit sizes') 'the sent mail with a file'
@@ -551,8 +555,8 @@ $tests = [ordered]@{
         Click (Field 'Subject') 'Subject'; Typed 'Kit order'
         Click (Named 'Message body') 'the message body'; Typed 'Forty tops, please.'
         Click (Named 'Send') 'Send'
-        Check 'offline: a failed send leaves the window open, as typed' ([Input]::IsWindow($hwnd) -and (Value 'To') -eq 'ana@example.com' -and (Value 'Subject') -eq 'Kit order') "To: $(Value 'To'), Subject: $(Value 'Subject')"
-        Check 'offline: it says it was not sent' (Says 'Not sent') ((Texts) -join ' | ')
+        Check 'offline: after its wait, it says it was not sent' (Says 'Not sent:' 40) ((Texts) -join ' | ')
+        Check 'offline: a failed send leaves the window open, as typed, to change' ([Input]::IsWindow($hwnd) -and (Value 'To') -eq 'ana@example.com' -and (Value 'Subject') -eq 'Kit order' -and (Field 'To').Current.IsEnabled) "To: $(Value 'To'), Subject: $(Value 'Subject')"
         Click (Named 'Discard message') 'Discard'
         Check 'offline: Discard asks first' ([Input]::IsWindow($hwnd) -and $null -ne (Named 'Discard')) ''
         Click (Named 'Discard') 'Discard, in the question'

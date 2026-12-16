@@ -16,8 +16,13 @@ namespace Mailroom;
 // One new mail, reply or forward in its own window. The body is an editable page in a WebView2 with its scripts switched
 // off, so nothing in quoted mail can run; Mailroom's own formatting commands go in through ExecuteScriptAsync, which
 // still works with scripts off. A send that fails leaves everything as typed, and closing with unsent changes asks first.
+// Send waits first, with Undo: the window stays, locked, counting down, so the mail can be taken back as it was.
 public sealed partial class ComposeWindow : Window
 {
+    // Seconds a sent mail waits. ponytail: --demo waits 8, time enough for the click test to press Undo on GitHub's slow
+    // machines without sitting through 30 for each send
+    static readonly int Hold = Environment.GetCommandLineArgs().Contains("--demo") ? 8 : 30;
+
     // Remote pictures in quoted mail stay blocked here too: the people it goes to load them, this PC does not.
     const string Css = "html{background:#fff;color-scheme:light}body{margin:0;min-height:100vh;box-sizing:border-box;padding:12px 16px;"
         + "font:14px 'Segoe UI',Arial,sans-serif;color:#1b1b1b;outline:none;overflow-wrap:anywhere}";
@@ -31,6 +36,8 @@ public sealed partial class ComposeWindow : Window
     readonly List<Attachment> files;
     string startHtml = "";
     bool done; // sent or discarded: close without asking
+    bool locked; // from Send until it goes or comes back: what is sent is what was there at Send
+    TaskCompletionSource<bool>? waiting; // a sent mail's wait: true sends it now, false is Undo
 
     // people: who mail goes to, ranked (Store.People), suggested in To, Cc and Bcc.
     public ComposeWindow(IReadOnlyList<Account> senders, Draft start, Func<Draft, Task> send, IReadOnlyList<Person> people)
@@ -67,7 +74,8 @@ public sealed partial class ComposeWindow : Window
         StatusText.Text = senders.Count == 0 ? "Add a Gmail or other mail (IMAP) account to send mail." : "";
         SendButton.IsEnabled = senders.Count > 0;
         ShowFiles();
-        AppWindow.Closing += (s, e) => { if (!done) { e.Cancel = true; _ = TryClose(); } };
+        // Closing a mail that is waiting to go sends it now.
+        AppWindow.Closing += (s, e) => { if (!done) { e.Cancel = true; if (waiting != null) waiting.TrySetResult(true); else _ = TryClose(); } };
         Root.Loaded += async (_, _) => await StartAsync();
     }
 
@@ -138,7 +146,7 @@ public sealed partial class ComposeWindow : Window
 
     void Root_DragOver(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (locked || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.DragUIOverride.Caption = "Attach";
     }
@@ -152,6 +160,7 @@ public sealed partial class ComposeWindow : Window
     // message past what Mailroom sends (Gmail's limit, which the Sonar mail server also allows).
     async Task Add(IEnumerable<string> paths)
     {
+        if (locked) return; // a file dropped on the body while the mail waits
         var skipped = new List<string>();
         foreach (var p in paths)
         {
@@ -245,17 +254,35 @@ public sealed partial class ComposeWindow : Window
         if (count == 0) { StatusText.Text = "Add who it goes to in To."; ToBox.Focus(FocusState.Programmatic); return; }
         if (files.Sum(f => f.Size) > Files.MaxSend) { StatusText.Text = $"The files come to {Files.Size(files.Sum(f => f.Size))}; Mailroom sends up to {Files.Size(Files.MaxSend)}. Remove some, then Send."; return; }
         if (SubjectBox.Text.Trim() == "" && !await Ask("Send without a subject?", "This message has no subject.", "Send")) return;
-        SendButton.IsEnabled = false;
-        StatusText.Text = "Sending";
+        Lock(true);
         try
         {
             var html = await Html();
             var text = JsonSerializer.Deserialize<string>(await Js("document.body.innerText")) ?? "";
-            await send(start with
+            var mail = start with
             {
                 AccountId = from.Id, To = ToBox.Text, Cc = CcBox.Text, Bcc = BccBox.Text, Subject = SubjectBox.Text.Trim(), Text = text, Files = [.. files],
                 Html = Compose.Page(html),
-            });
+            };
+            waiting = new();
+            UndoButton.Visibility = Visibility.Visible;
+            UndoButton.Focus(FocusState.Programmatic);
+            for (var s = Hold; s > 0 && !waiting.Task.IsCompleted; s--)
+            {
+                StatusText.Text = $"Sending in {s} s";
+                await Task.WhenAny(waiting.Task, Task.Delay(1000));
+            }
+            var go = !waiting.Task.IsCompleted || waiting.Task.Result;
+            waiting = null;
+            UndoButton.Visibility = Visibility.Collapsed;
+            if (!go)
+            {
+                Lock(false);
+                StatusText.Text = "Not sent. Change anything you like, then Send.";
+                return;
+            }
+            StatusText.Text = "Sending";
+            await send(mail);
             done = true;
             Close();
         }
@@ -263,8 +290,18 @@ public sealed partial class ComposeWindow : Window
         {
             // Whatever went wrong, the message stays as typed.
             StatusText.Text = ex is SignInNeededException ? ex.Message : "Not sent: " + ex.Message + " Your message is still here, so you can try Send again.";
-            SendButton.IsEnabled = true;
+            Lock(false);
         }
+    }
+
+    void Undo_Click(object sender, RoutedEventArgs e) => waiting?.TrySetResult(false);
+
+    // Nothing in the window changes from Send until the mail goes or comes back (Undo, or a send that failed).
+    void Lock(bool on)
+    {
+        locked = on;
+        foreach (var c in Tools.Children.Concat(Fields.Children).OfType<Control>()) c.IsEnabled = !on;
+        if (Body.CoreWebView2 != null) _ = Js($"document.body.contentEditable='{(on ? "false" : "true")}'");
     }
 
     async void Discard_Click(object sender, RoutedEventArgs e) => await TryClose();
