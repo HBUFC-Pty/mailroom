@@ -254,9 +254,10 @@ function Button($start) {
 # The Windows file box Mailroom opened (Save As, Open): types a full path into it and presses Enter. It belongs to the
 # window that opened it, and UI Automation shows it inside that window. $again, if given, is the click that opens it, made
 # once more when no box came in 5 seconds: GitHub's machines have lost that click (no box, and the window took Send next).
+# Up to 15 s: a Windows file box is the slowest thing here to open (17 Dec, GitHub: Save As came after the 5 s this was).
 function Dialog($title, $path, $again) {
-    for ($i = 0; $i -lt 40; $i++) {
-        if ($i -eq 20) { if ($again) { & $again } else { break } }
+    for ($i = 0; $i -lt 60; $i++) {
+        if ($i -eq 20 -and $again) { & $again }
         $d = $win.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $title)))
         if ($d) {
             $keep = $hwnd; $script:hwnd = [IntPtr]$d.Current.NativeWindowHandle
