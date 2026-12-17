@@ -260,11 +260,11 @@
                     <TextBlock x:Name="NoMsg" Grid.RowSpan="2" Text="Select a message to read it." Visibility="Collapsed" Margin="0,120,0,0" HorizontalAlignment="Center" FontSize="14" Foreground="#E6E6E6" />
                 </Grid>
 
-                <!-- Calendar: in place of the three mail panes. The days are drawn in code (MainWindow.Calendar.cs). -->
+                <!-- Calendar: in place of the three mail panes. The month's day cards are drawn in code (MainWindow.Calendar.cs). -->
                 <Grid x:Name="CalendarPane" Grid.Column="1" Grid.ColumnSpan="3" ColumnDefinitions="*,272" ColumnSpacing="8" Visibility="Collapsed">
                     <Border CornerRadius="8" Background="#E6202024" Padding="12">
                         <Grid RowDefinitions="Auto,*" RowSpacing="10">
-                            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="4">
+                            <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="4">
                                 <Button Style="{StaticResource Tool}" Content="Today" Click="CalToday_Click" AutomationProperties.Name="Today" />
                                 <Button Grid.Column="1" Style="{StaticResource Tool}" Click="CalPrevious_Click" ToolTipService.ToolTip="Previous" AutomationProperties.Name="Previous">
                                     <FontIcon Glyph="&#xE76B;" FontSize="14" />
@@ -272,13 +272,7 @@
                                 <Button Grid.Column="2" Style="{StaticResource Tool}" Click="CalNext_Click" ToolTipService.ToolTip="Next" AutomationProperties.Name="Next">
                                     <FontIcon Glyph="&#xE76C;" FontSize="14" />
                                 </Button>
-                                <TextBlock x:Name="CalTitle" Grid.Column="3" Margin="8,0" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                <SelectorBar x:Name="CalViews" Grid.Column="4" SelectionChanged="CalViews_SelectionChanged" AutomationProperties.Name="Calendar view">
-                                    <SelectorBarItem Text="Day" AutomationProperties.Name="Day" />
-                                    <SelectorBarItem Text="Week" AutomationProperties.Name="Week" IsSelected="True" />
-                                    <SelectorBarItem Text="Month" AutomationProperties.Name="Month" />
-                                </SelectorBar>
-                            </Grid>
+                                <TextBlock x:Name="CalTitle" Grid.Column="3" Margin="8,0" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />                            </Grid>
                             <Grid x:Name="CalBody" Grid.Row="1" />
                         </Grid>
                     </Border>

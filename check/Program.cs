@@ -378,7 +378,7 @@ demo.SetUnsub("j1", "POST https://spam.example.com/u");
 Ok(demo.Unsub("demo5")!.StartsWith("mailto:unsubscribe@example.com") && demo.Unsub("demo2")!.StartsWith("POST https://example.com/") && demo.Unsub("demo1") == ""
     && demo.Unsub("j1") == "" && demo.Unsub("new1") == null, "unsubscribe: kept per message, none in Junk");
 
-// Calendar: Google's events and tasks, what is stored, the days each view shows, and events side by side where they overlap.
+// Calendar: Google's events and tasks, what is stored, and the days a month's cards show.
 using (var ev = JsonDocument.Parse("""
     {"items":[
       {"id":"e1","summary":"Training","location":"Pitch 1","start":{"dateTime":"2026-12-14T18:00:00+02:00"},"end":{"dateTime":"2026-12-14T19:30:00+02:00"}},
@@ -412,12 +412,14 @@ using (var ev = JsonDocument.Parse("""
     Ok(todo.Count(t => t.Title == "Pitch booking") == 1 && todo.Single(t => t.Title == "Pitch booking") is { Mail: true, Due: null, Detail: "Coach", Id: "g2:INBOX/m6" }
         && todo.All(t => t.Title != "Old flag") && todo.Count(t => !t.Mail) == 2, "calendar: flagged mail is a task, once, and not from the bin");
 }
-Ok(Cal.Range("Week", new DateTime(2026, 12, 13), DayOfWeek.Monday) == (new DateTime(2026, 12, 7), 7) && Cal.Range("Week", new DateTime(2026, 12, 13), DayOfWeek.Sunday) == (new DateTime(2026, 12, 13), 7)
-    && Cal.Range("Month", new DateTime(2026, 12, 13), DayOfWeek.Monday) == (new DateTime(2026, 11, 30), 42) && Cal.Range("Day", new DateTime(2026, 12, 13, 15, 0, 0), DayOfWeek.Monday) == (new DateTime(2026, 12, 13), 1),
-    "calendar: the days a day, week and month show");
-CalEvent At(string id, int from, int to) => new(id, 1, "", id, new DateTime(2026, 12, 14).AddMinutes(from), new DateTime(2026, 12, 14).AddMinutes(to), false);
-var (lane, lanes) = Cal.Lanes([At("a", 1080, 1170), At("b", 1110, 1140), At("c", 1170, 1200)]);
-Ok(lanes == 2 && lane[At("a", 1080, 1170)] == 0 && lane[At("b", 1110, 1140)] == 1 && lane[At("c", 1170, 1200)] == 0, "calendar: overlapping events side by side, the next one back in the first lane");
+CalEvent At(string id, DateTime from, DateTime to, bool allDay = false) => new(id, 1, "", id, from, to, allDay);
+var dec = new DateTime(2026, 12, 1);
+var month = Cal.Month(dec.AddDays(13), [At("late", dec.AddDays(13).AddHours(18), dec.AddDays(13).AddHours(19)), At("early", dec.AddDays(13).AddHours(9), dec.AddDays(13).AddHours(10)),
+    At("away", dec.AddDays(13), dec.AddDays(15), true), At("night", dec.AddDays(30).AddHours(22), dec.AddMonths(1).AddHours(2)), At("nov", dec.AddDays(-2), dec.AddDays(-1), true)],
+    [new("t", 1, "Kit order", dec.AddDays(20)), new("u", 1, "No date", null)]);
+Ok(month.Select(d => d.Day.Day).SequenceEqual([14, 15, 21, 31]) && month[0].Events.Select(e => e.Id).SequenceEqual(["away", "early", "late"]) && month[1].Events.Single().Id == "away"
+    && month[2] is { Events.Count: 0, Due: [{ Title: "Kit order" }] } && month[3].Events.Single().Id == "night",
+    "calendar: a month's days with something on, all-day first then by time, a two-day event on both days, nothing from other months");
 Ok(demo.Events(DateTime.Today, DateTime.Today.AddDays(1)).Select(e => e.Title).Order().SequenceEqual(["Kit fitting", "Training"])
     && demo.Tasks().Single(t => t.Due == null).Title == "Book the minibus" && demo.Tasks().Single(t => t.Due != null).Due == DateTime.Today.AddDays(2), "calendar: the demo has events today and tasks");
 

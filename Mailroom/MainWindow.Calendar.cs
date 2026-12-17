@@ -1,4 +1,3 @@
-using System.Globalization;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -9,18 +8,15 @@ using Microsoft.UI.Xaml.Shapes;
 
 namespace Mailroom;
 
-// The calendar, in place of the mail panes: every account's Google calendars and tasks on their days, in the account's
-// colour, and beside them the To do list: tasks with no date and flagged mail. Drawn afresh from the store each time.
+// The calendar, in place of the mail panes: a month at a time, as a list of cards, one for each day with something on:
+// every account's Google calendars and tasks due, in the account's colour. Beside it the To do list: tasks with no date and
+// flagged mail. Drawn afresh from the store each time.
 public sealed partial class MainWindow
 {
-    const double Hour = 48; // the height of an hour in the day and week views
-    static readonly DayOfWeek FirstDay = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
     static readonly SolidColorBrush Dim = new(ColorHelper.FromArgb(255, 0x9D, 0x9D, 0x9D)), Accent = new(ColorHelper.FromArgb(255, 0x60, 0xCD, 0xFF)),
-        Rule = new(ColorHelper.FromArgb(0x24, 0xFF, 0xFF, 0xFF)), Cell = new(ColorHelper.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+        Cell = new(ColorHelper.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
     bool calendarOn;
-    string calView = "Week";
-    DateTime calDay = DateTime.Today;
-    double calScroll = 7 * Hour; // the hours start scrolled to 07:00, then stay wherever they are left
+    DateTime calMonth = DateTime.Today;
 
     void Mail_Click(object sender, RoutedEventArgs e) => ShowCalendar(false);
 
@@ -36,35 +32,28 @@ public sealed partial class MainWindow
         DrawCalendar();
     }
 
-    void CalViews_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs e) { calView = sender.SelectedItem?.Text ?? "Week"; DrawCalendar(); }
+    void CalToday_Click(object sender, RoutedEventArgs e) { calMonth = DateTime.Today; DrawCalendar(); }
 
-    void CalToday_Click(object sender, RoutedEventArgs e) { calDay = DateTime.Today; DrawCalendar(); }
+    void CalPrevious_Click(object sender, RoutedEventArgs e) { calMonth = calMonth.AddMonths(-1); DrawCalendar(); }
 
-    void CalPrevious_Click(object sender, RoutedEventArgs e) => Step(-1);
-
-    void CalNext_Click(object sender, RoutedEventArgs e) => Step(1);
-
-    void Step(int n)
-    {
-        calDay = calView switch { "Day" => calDay.AddDays(n), "Month" => calDay.AddMonths(n), _ => calDay.AddDays(7 * n) };
-        DrawCalendar();
-    }
+    void CalNext_Click(object sender, RoutedEventArgs e) { calMonth = calMonth.AddMonths(1); DrawCalendar(); }
 
     void DrawCalendar()
     {
         if (!calendarOn) return;
-        var (from, days) = Cal.Range(calView, calDay, FirstDay);
-        var last = from.AddDays(days - 1);
-        var events = store.Events(from, from.AddDays(days));
+        var first = new DateTime(calMonth.Year, calMonth.Month, 1);
         var tasks = store.Tasks();
-        CalTitle.Text = calView switch
-        {
-            "Day" => calDay.ToString("dddd d MMMM yyyy"),
-            "Month" => calDay.ToString("MMMM yyyy"),
-            _ => from.Month == last.Month ? $"{from:%d} to {last:d MMMM yyyy}" : from.Year == last.Year ? $"{from:d MMMM} to {last:d MMMM yyyy}" : $"{from:d MMMM yyyy} to {last:d MMMM yyyy}",
-        };
+        var days = Cal.Month(first, store.Events(first, first.AddMonths(1)), tasks);
+        CalTitle.Text = first.ToString("MMMM yyyy");
         CalBody.Children.Clear();
-        CalBody.Children.Add(calView == "Month" ? Month(from, events, tasks) : Days(from, days, events, tasks));
+        var list = new StackPanel { Spacing = 8, Padding = new(0, 0, 12, 0) };
+        foreach (var (day, events, due) in days) list.Children.Add(DayCard(day, events, due));
+        if (days.Count == 0) list.Children.Add(new TextBlock { Text = $"Nothing on the calendar in {first:MMMM}.", FontSize = 14, Foreground = Dim, Margin = new(4, 8, 0, 0) });
+        var scroll = new ScrollViewer { Content = list };
+        // This month opens at today, or the next day with something on; earlier days are a scroll up.
+        if (list.Children.OfType<Border>().FirstOrDefault(b => (DateTime)b.Tag >= DateTime.Today) is { } next && first.Month == DateTime.Today.Month && first.Year == DateTime.Today.Year)
+            scroll.Loaded += (_, _) => next.StartBringIntoView(new() { VerticalAlignmentRatio = 0, AnimationDesired = false });
+        CalBody.Children.Add(scroll);
 
         CalTrouble.Children.Clear();
         if (gmail != null)
@@ -74,91 +63,48 @@ public sealed partial class MainWindow
         foreach (var t in tasks.Where(t => t.Due == null)) TaskList.Items.Add(ToDo(t));
     }
 
-    // Six weeks of days, each with its first three events and tasks and how many more there are. A day's number opens that day.
-    // ponytail: three a day whatever the window's height; fit as many as the cell holds if three is too few
-    Grid Month(DateTime from, List<CalEvent> events, List<TaskItem> tasks)
+    // A day's card: its date, then each event (time, title, place) and each task due, in its account's colour.
+    Border DayCard(DateTime day, List<CalEvent> events, List<TaskItem> due)
     {
-        var g = Columns(7, false);
-        g.RowSpacing = 4;
-        g.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        for (int r = 0; r < 6; r++) g.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        for (int c = 0; c < 7; c++) Put(g, new TextBlock { Text = from.AddDays(c).ToString("ddd"), FontSize = 12, Foreground = Dim, Margin = new(4, 0, 0, 0) }, 0, c);
-        for (int i = 0; i < 42; i++)
+        var today = day == DateTime.Today;
+        var card = new StackPanel { Spacing = 2 };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new(0, 0, 0, 4) };
+        head.Children.Add(new TextBlock { Text = day.ToString("dddd d MMMM"), FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = today ? Accent : new SolidColorBrush(Colors.White) });
+        if (today) head.Children.Add(new TextBlock { Text = "Today", FontSize = 12, Foreground = Accent, VerticalAlignment = VerticalAlignment.Center });
+        card.Children.Add(head);
+        foreach (var e in events) card.Children.Add(Line(e.AccountId, Span(e, day), e.Title, e.Location, $"{e.Title}, {Span(e, day)}{(e.Location != "" ? ", " + e.Location : "")}, {e.Calendar}"));
+        foreach (var t in due) card.Children.Add(Line(t.AccountId, "To do", t.Title, t.Detail.Split('\n')[0], $"To do: {t.Title}, due {day:ddd d MMM}", true));
+        return new Border
         {
-            var day = from.AddDays(i);
-            var cell = new StackPanel { Spacing = 2 };
-            var number = Flat(day.Day.ToString(), day.ToString("dddd d MMMM"));
-            number.Foreground = day == DateTime.Today ? Accent : day.Month == calDay.Month ? new SolidColorBrush(Colors.White) : Dim;
-            number.FontWeight = day == DateTime.Today ? FontWeights.Bold : FontWeights.Normal;
-            number.Click += (_, _) => { calDay = day; CalViews.SelectedItem = CalViews.Items[0]; };
-            cell.Children.Add(number);
-            var on = events.Where(e => e.Start < day.AddDays(1) && e.End > day).OrderBy(e => !e.AllDay).ThenBy(e => e.Start).Select(e => Chip(e, false))
-                .Concat(tasks.Where(t => t.Due == day).Select(Due)).ToList();
-            foreach (var x in on.Take(3)) cell.Children.Add(x);
-            if (on.Count > 3) cell.Children.Add(new TextBlock { Text = $"{on.Count - 3} more", FontSize = 11, Foreground = Dim, Margin = new(6, 0, 0, 0) });
-            Put(g, new Border { Child = cell, Padding = new(2), CornerRadius = new(4), Background = Cell, BorderBrush = Accent, BorderThickness = new(day == DateTime.Today ? 1 : 0) }, 1 + i / 7, i % 7);
-        }
-        return g;
+            Child = card, Padding = new(14, 10, 14, 10), CornerRadius = new(8), Background = Cell, Tag = day,
+            BorderBrush = Accent, BorderThickness = new(today ? 1 : 0),
+        };
     }
 
-    // One day or seven: their names, a strip for all-day events and tasks due, then the hours, events placed by time,
-    // side by side where they overlap.
-    Grid Days(DateTime from, int days, List<CalEvent> events, List<TaskItem> tasks)
-    {
-        Grid head = Columns(days, true), strip = Columns(days, true), hours = Columns(days, true);
-        for (int h = 0; h < 24; h++)
-        {
-            hours.RowDefinitions.Add(new() { Height = new(Hour) });
-            var line = new Border { BorderBrush = Rule, BorderThickness = new(0, 1, 0, 0) };
-            Grid.SetColumnSpan(line, days + 1);
-            Put(hours, line, h, 0);
-            Put(hours, new TextBlock { Text = $"{h:00}:00", FontSize = 11, Foreground = Dim, Margin = new(0, 2, 0, 0) }, h, 0);
-        }
-        for (int d = 0; d < days; d++)
-        {
-            var day = from.AddDays(d);
-            var next = day.AddDays(1);
-            var today = day == DateTime.Today;
-            Put(head, new TextBlock { Text = day.ToString("ddd d"), FontSize = 13, FontWeight = today ? FontWeights.Bold : FontWeights.SemiBold, Foreground = today ? Accent : new SolidColorBrush(Colors.White), Margin = new(4, 0, 0, 4) }, 0, d + 1);
-            var top = new StackPanel { Spacing = 2, Margin = new(0, 0, 0, 4) };
-            foreach (var e in events.Where(e => e.AllDay && e.Start < next && e.End > day)) top.Children.Add(Chip(e, false));
-            foreach (var t in tasks.Where(t => t.Due == day)) top.Children.Add(Due(t));
-            Put(strip, top, 0, d + 1);
+    // When an event is on this day: all day, its times, or where it runs on from the day before or into the next.
+    static string Span(CalEvent e, DateTime day) => e.AllDay ? "all day"
+        : $"{(e.Start < day ? "from before" : e.Start.ToString("HH:mm"))} to {(e.End > day.AddDays(1) ? "after" : e.End.ToString("HH:mm"))}";
 
-            var timed = events.Where(e => !e.AllDay && e.Start < next && e.End > day).ToList();
-            var (lane, lanes) = Cal.Lanes(timed);
-            var column = new Grid();
-            for (int l = 0; l < lanes; l++) column.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            foreach (var e in timed)
-            {
-                DateTime s = e.Start < day ? day : e.Start, end = e.End > next ? next : e.End;
-                var chip = Chip(e, true);
-                chip.VerticalAlignment = VerticalAlignment.Top;
-                chip.Margin = new(0, (s - day).TotalHours * Hour + 1, 2, 0);
-                chip.Height = Math.Max((end - s).TotalHours * Hour - 2, 20);
-                Grid.SetColumn(chip, lane[e]);
-                column.Children.Add(chip);
-            }
-            Grid.SetRowSpan(column, 24);
-            Put(hours, column, 0, d + 1);
-        }
-        var scroll = new ScrollViewer { Content = hours };
-        scroll.Loaded += (_, _) => scroll.ChangeView(null, calScroll, null, true);
-        scroll.ViewChanged += (_, e) => { if (!e.IsIntermediate) calScroll = scroll.VerticalOffset; };
-        var g = new Grid { RowDefinitions = { new() { Height = GridLength.Auto }, new() { Height = GridLength.Auto }, new() { Height = new(1, GridUnitType.Star) } } };
-        Put(g, head, 0, 0);
-        Put(g, strip, 1, 0);
-        Put(g, scroll, 2, 0);
-        return g;
-    }
-
-    // A grid of day columns, after a column for the hours when there is one.
-    static Grid Columns(int days, bool hours)
+    // One line of a day's card: a bar in the account's colour, the time, then the title with its place (or a task's note) under it.
+    // ponytail: clicking one does nothing yet; editing comes next
+    static Button Line(long accountId, string when, string title, string under, string name, bool task = false)
     {
-        var g = new Grid { ColumnSpacing = 4 };
-        if (hours) g.ColumnDefinitions.Add(new() { Width = new(48) });
-        for (int d = 0; d < days; d++) g.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        return g;
+        var colour = ((SolidColorBrush)Ui.Dot(accountId)).Color;
+        var row = new Grid { ColumnDefinitions = { new() { Width = new(116) }, new() { Width = new(1, GridUnitType.Star) } } };
+        Put(row, new TextBlock { Text = when, FontSize = 13, Foreground = Dim, Margin = new(0, 1, 0, 0) }, 0, 0);
+        var text = new StackPanel();
+        text.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = task ? FontWeights.Normal : FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (under != "") text.Children.Add(new TextBlock { Text = under, FontSize = 12, Foreground = Dim, TextTrimming = TextTrimming.CharacterEllipsis });
+        Put(row, text, 0, 1);
+        var b = new Button
+        {
+            Content = row, Padding = new(10, 6, 8, 6), MinHeight = 0, CornerRadius = new(4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = task ? new SolidColorBrush(Colors.Transparent) : new SolidColorBrush(colour) { Opacity = 0.18 }, BorderBrush = new SolidColorBrush(colour),
+            BorderThickness = task ? new(1) : new(3, 0, 0, 0),
+        };
+        AutomationProperties.SetName(b, name);
+        ToolTipService.SetToolTip(b, under != "" ? $"{title}\n{when}\n{under}" : $"{title}\n{when}");
+        return b;
     }
 
     static void Put(Grid g, FrameworkElement e, int row, int column)
@@ -166,52 +112,6 @@ public sealed partial class MainWindow
         Grid.SetRow(e, row);
         Grid.SetColumn(e, column);
         g.Children.Add(e);
-    }
-
-    static Button Flat(string text, string name)
-    {
-        var b = new Button
-        {
-            Content = text, Padding = new(6, 1, 6, 1), MinHeight = 0, MinWidth = 0, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new(0),
-            HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12,
-        };
-        AutomationProperties.SetName(b, name);
-        return b;
-    }
-
-    // An event in its account's colour; tall in the hours, with its time and place under the title.
-    // ponytail: clicking one does nothing yet; editing comes next
-    static Button Chip(CalEvent e, bool tall)
-    {
-        var colour = ((SolidColorBrush)Ui.Dot(e.AccountId)).Color;
-        var where = e.Location != "" ? ", " + e.Location : "";
-        var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = tall || e.AllDay ? e.Title : $"{e.Start:HH:mm} {e.Title}", FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        if (tall) text.Children.Add(new TextBlock { Text = e.When + where, FontSize = 11, Opacity = 0.8, TextTrimming = TextTrimming.CharacterEllipsis });
-        var b = new Button
-        {
-            Content = text, Padding = new(6, 2, 4, 2), MinHeight = 0, MinWidth = 0, CornerRadius = new(4), FontSize = 12,
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, VerticalContentAlignment = VerticalAlignment.Top,
-            Background = new SolidColorBrush(colour) { Opacity = 0.28 }, BorderBrush = new SolidColorBrush(colour), BorderThickness = new(3, 0, 0, 0),
-        };
-        var day = e.AllDay && e.End > e.Start.AddDays(1) ? $"{e.Start:ddd d MMM} to {e.End.AddDays(-1):ddd d MMM}" : $"{e.Start:ddd d MMM}";
-        AutomationProperties.SetName(b, $"{e.Title}, {day}, {e.When}{where}, {e.Calendar}");
-        ToolTipService.SetToolTip(b, $"{e.Title}\n{day}, {e.When}{(e.Location != "" ? "\n" + e.Location : "")}\n{e.Calendar}");
-        return b;
-    }
-
-    // A task on the day it is due.
-    static Button Due(TaskItem t)
-    {
-        var b = Chip(new(t.Id, t.AccountId, "", t.Title, t.Due!.Value, t.Due.Value.AddDays(1), true), false);
-        b.BorderThickness = new(1);
-        b.Background = new SolidColorBrush(Colors.Transparent);
-        ((StackPanel)b.Content).Children.Insert(0, new FontIcon { Glyph = "", FontSize = 10, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 2, 0, 0) });
-        ((StackPanel)b.Content).Orientation = Orientation.Horizontal;
-        ((StackPanel)b.Content).Spacing = 6;
-        AutomationProperties.SetName(b, $"To do: {t.Title}, due {t.Due:ddd d MMM}");
-        ToolTipService.SetToolTip(b, t.Detail != "" ? $"{t.Title}\n{t.Detail}" : t.Title);
-        return b;
     }
 
     // A row of the To do list: a task with no date, or flagged mail, which opens in Mail when picked.

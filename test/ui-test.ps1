@@ -4,7 +4,7 @@ window shows after each step: which message is open, whether it stays open, read
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending (after its wait, and Undo in it), answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do saving a message in Drafts, finishing and sending a draft, hiding a folder, trusting
 a sender, leaving a mailing list with Unsubscribe, putting unread mail first, attachments (saved through the Windows save box, attached through the open box, forwarded), the
-calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
+calendar (the month's day cards, and flagged mail in To do opening in Mail), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
 times: with changes
 going through; with every change failing (--demo-offline), where what was shown must come back and a failed send keeps
@@ -146,16 +146,27 @@ function HiddenRow {
 function OpenFolder { (Named 'Folders').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() | ForEach-Object { $_.Current.Name } }
 function Count($folder) { if ((Folder $folder).Current.Name -match ', (\d+) unread$') { [int]$Matches[1] } else { 0 } }
 # An open menu sits in the window's tree or in a popup window of the same process.
+# A menu slides open: on a slow runner its items are found while still moving, and a click where one was lands beside it
+# (seen 17 Dec: Move, then Archive, missed). So this waits, up to 5 s, for the item to be there and hold still.
 function MenuItem($name) {
     $c = New-Object System.Windows.Automation.AndCondition(
         (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
         (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)))
-    $item = $win.FindFirst($Scope::Descendants, $c)
-    if ($item) { return $item }
-    foreach ($w in $A::RootElement.FindAll($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)))) {
-        $item = $w.FindFirst($Scope::Descendants, $c); if ($item) { return $item }
+    function Find {
+        $item = $win.FindFirst($Scope::Descendants, $c)
+        if ($item) { return $item }
+        foreach ($w in $A::RootElement.FindAll($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)))) {
+            $item = $w.FindFirst($Scope::Descendants, $c); if ($item) { return $item }
+        }
+        $null
     }
-    $null
+    $last = $null
+    for ($i = 0; $i -lt 33; $i++) {
+        $item = Find
+        if ($item) { $r = $item.Current.BoundingRectangle; if (-not $r.IsEmpty -and $r -eq $last) { return $item }; $last = $r }
+        Start-Sleep -Milliseconds 150
+    }
+    $item
 }
 
 # Input only reaches the test window: it must be in front, and the point clicked must belong to it.
@@ -243,9 +254,10 @@ function Button($start) {
 # The Windows file box Mailroom opened (Save As, Open): types a full path into it and presses Enter. It belongs to the
 # window that opened it, and UI Automation shows it inside that window. $again, if given, is the click that opens it, made
 # once more when no box came in 5 seconds: GitHub's machines have lost that click (no box, and the window took Send next).
+# Up to 15 s: a Windows file box is the slowest thing here to open (17 Dec, GitHub: Save As came after the 5 s this was).
 function Dialog($title, $path, $again) {
-    for ($i = 0; $i -lt 40; $i++) {
-        if ($i -eq 20) { if ($again) { & $again } else { break } }
+    for ($i = 0; $i -lt 60; $i++) {
+        if ($i -eq 20 -and $again) { & $again }
         $d = $win.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $title)))
         if ($d) {
             $keep = $hwnd; $script:hwnd = [IntPtr]$d.Current.NativeWindowHandle
@@ -541,14 +553,17 @@ $tests = [ordered]@{
         Click (Row $agenda) $agenda
         Click (Named 'Flag') 'Flag'
         Click (Named 'Calendar') 'Calendar'
-        Check 'Calendar opens on this week, in place of the mail, with today''s events' { $null -eq (Named 'Messages') -and $null -ne (Button 'Training, ') -and $null -ne (Button 'Kit fitting, ') } { (Buttons) -join ' | ' }
-        Click (Named 'Month') 'Month'
-        Check 'Month shows tomorrow''s meeting and the task on its day' { $null -ne (Button 'Committee meeting, ') -and $null -ne (Button 'To do: Send the kit order') } { (Buttons) -join ' | ' }
-        Click (Named 'Day') 'Day'
-        Click (Named 'Next') 'Next'
-        Check 'Day, then Next: tomorrow, with only its meeting' { $null -ne (Button 'Committee meeting, ') -and $null -eq (Button 'Training, ') } { (Buttons) -join ' | ' }
+        Check 'Calendar opens on this month, in place of the mail, with today''s events' { $null -eq (Named 'Messages') -and $null -ne (Button 'Training, 18:00 to 19:30, Pitch 1') -and $null -ne (Button 'Kit fitting, ') } { (Buttons) -join ' | ' }
+        # Tomorrow's meeting and the task due in two days are in next month's cards on the last days of a month.
+        if ((Get-Date).AddDays(1).Month -ne (Get-Date).Month) { Click (Named 'Next') 'Next' }
+        Check 'the month shows tomorrow''s meeting' { $null -ne (Button 'Committee meeting, ') } { (Buttons) -join ' | ' }
         Click (Named 'Today') 'Today'
-        Click (Named 'Week') 'Week'
+        if ((Get-Date).AddDays(2).Month -ne (Get-Date).Month) { Click (Named 'Next') 'Next' }
+        Check 'the month shows the task on the day it is due' { $null -ne (Button 'To do: Send the kit order') } { (Buttons) -join ' | ' }
+        Click (Named 'Today') 'Today'
+        Click (Named 'Next') 'Next'
+        Check 'Next: the month after, without today''s training' { $null -eq (Button 'Training, ') } { (Buttons) -join ' | ' }
+        Click (Named 'Today') 'Today'
         function ToDoNames { @(ToDo | ForEach-Object { $_.Current.Name }) }
         Check 'To do lists the task with no date and the flagged mail' { $t = @(ToDoNames); $t -contains 'Book the minibus, to do, For the away game' -and $t -contains "$agenda, flagged mail from Weekly planning" } { (ToDoNames) -join ' | ' }
         Click (ToDo | Where-Object { $_.Current.Name -like "$agenda,*" }) 'the flagged mail in To do'

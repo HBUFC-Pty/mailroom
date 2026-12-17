@@ -15,31 +15,14 @@ public record TaskItem(string Id, long AccountId, string Title, DateTime? Due, s
 
 public static class Cal
 {
-    // The days a view shows: one, the week around day, or the six weeks around day's month, each week starting on firstDay.
-    public static (DateTime From, int Days) Range(string view, DateTime day, DayOfWeek firstDay)
+    // The days of month that have something on: each with its events (all-day first, then by start; one that runs over several
+    // days is on each of them) and the tasks due that day. Days with nothing are left out.
+    public static List<(DateTime Day, List<CalEvent> Events, List<TaskItem> Due)> Month(DateTime month, IEnumerable<CalEvent> events, IEnumerable<TaskItem> tasks)
     {
-        DateTime WeekOf(DateTime d) => d.Date.AddDays(-(((int)d.DayOfWeek - (int)firstDay + 7) % 7));
-        return view switch
-        {
-            "Day" => (day.Date, 1),
-            "Month" => (WeekOf(new DateTime(day.Year, day.Month, 1)), 42),
-            _ => (WeekOf(day), 7),
-        };
-    }
-
-    // Events that overlap side by side in a day: each gets the first lane free at its start; lanes is how many the day needs.
-    // ponytail: one width for the whole day, so an event that overlaps nothing is narrow on a busy day; per-cluster widths if it bothers anyone
-    public static (Dictionary<CalEvent, int> Lane, int Lanes) Lanes(IEnumerable<CalEvent> day)
-    {
-        var lane = new Dictionary<CalEvent, int>();
-        var ends = new List<DateTime>();
-        foreach (var e in day.OrderBy(e => e.Start).ThenByDescending(e => e.End))
-        {
-            var i = ends.FindIndex(end => end <= e.Start);
-            if (i < 0) { i = ends.Count; ends.Add(e.End); } else ends[i] = e.End;
-            lane[e] = i;
-        }
-        return (lane, Math.Max(ends.Count, 1));
+        var first = new DateTime(month.Year, month.Month, 1);
+        return [.. Enumerable.Range(0, DateTime.DaysInMonth(month.Year, month.Month)).Select(i => first.AddDays(i))
+            .Select(d => (d, events.Where(e => e.Start < d.AddDays(1) && e.End > d).OrderBy(e => !e.AllDay).ThenBy(e => e.Start).ToList(), tasks.Where(t => t.Due == d).ToList()))
+            .Where(x => x.Item2.Count + x.Item3.Count > 0)];
     }
 
     // An event from Google Calendar's events list, or null when it was cancelled.
