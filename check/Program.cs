@@ -131,6 +131,10 @@ Ok(Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { Subject =
 Ok(Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { From = "Me <me@club.example>" }).To == "me@club.example; Ana <ana@club.example>", "reply to my own mail goes to its recipients");
 Ok(Compose.Start(Compose.Kind.Forward, 1, "me@club.example", orig) is { To: "", Subject: "FW: Training moved", InReplyTo: null, ThreadId: null }, "forward: empty To, FW:, own thread");
 Ok(Compose.Start(Compose.Kind.Reply, 1, "me@club.example", orig with { From = "not an address" }).To == "not an address", "a From that does not parse is kept for you to fix");
+var draftSaved = orig with { Subject = "RE: Kit", Bcc = "boss@club.example", InReplyTo = "<id0@mail>", Files = [new("1", "Plan.pdf", "application/pdf", 8, [1])] };
+Ok(Compose.Start(Compose.Kind.Draft, 1, "me@club.example", draftSaved) is { To: "me@club.example, Ana <ana@club.example>", Bcc: "boss@club.example", Subject: "RE: Kit", Html: "<p>See you at 9</p>", InReplyTo: "<id0@mail>", References: "<id0@mail>", ThreadId: "t1", Files.Count: 1 },
+    "a draft opens as it was saved, in its conversation");
+Ok(Compose.Start(Compose.Kind.Draft, 1, "me@club.example", draftSaved with { InReplyTo = null }).ThreadId == null, "a draft of new mail starts its own conversation");
 var threw = false;
 try { Compose.Parse("ok@club.example; nope"); } catch (FormatException) { threw = true; }
 Ok(threw && Compose.Parse(" a@x.example; B <b@x.example>, ").Count == 2, "address boxes: ; or , between, a bad one refused");
@@ -197,6 +201,7 @@ Ok(sent.Who == "To: ana@club.example" && demo.Messages("inbox")[0] is { Outgoing
 demo.ApplyOne("drafts", """{"id":"d1","subject":"Fixtures","from":{"emailAddress":{"name":"Demo","address":"demo@example.com"}},"toRecipients":[{"emailAddress":{"name":"Ana","address":"ana@club.example"}},{"emailAddress":{"name":"","address":"ben@club.example"}}]}""");
 demo.ApplyOne("drafts", """{"id":"d1","isRead":true}""");
 Ok(demo.Message("d1") is { Who: "To: Ana, ben@club.example", Outgoing: true }, "a draft names its recipients, kept through a change");
+Ok(demo.SentTo("d1") == "Ana <ana@club.example>; ben@club.example" && demo.SentTo("draft-demo1") == "Gus Field <gus@club.example>", "a demo draft opens to whom it was going");
 Ok(GmailSync.Names("\"Ana Smith\" <ana@club.example>, ben@club.example") == "Ana Smith, ben@club.example" && GmailSync.Names(null) == "", "gmail To header to names");
 // Spam against Gmail's lists: s1 unchanged, s2 read elsewhere, s3 unread again, s4 gone, s5 new; the rest stays as it is.
 var spamHere = new Dictionary<string, (bool, bool)> { ["g1:SPAM/s1"] = (false, false), ["g1:SPAM/s2"] = (false, false), ["g1:SPAM/s3"] = (true, false), ["g1:SPAM/s4"] = (true, false), ["g1:SPAM/s6"] = (true, false) };

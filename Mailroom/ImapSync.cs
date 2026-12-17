@@ -200,14 +200,15 @@ public sealed class ImapSync(Store store, string? dir = null)
         return m.BodyParts.ElementAtOrDefault(int.Parse(a.Id)) is MimePart p ? Decode(p) : throw new HttpRequestException("That file is no longer on the message.");
     }
 
-    // The message being answered or forwarded, and for a forward its files with their contents.
+    // The message being answered, forwarded or finished (a draft), and for a forward or a draft its files with their contents.
     public async Task<Original> OriginalAsync(Msg m, bool withFiles)
     {
         var msg = await With(store.AccountOf(m.Id), c => Get(c, m.Id));
         var html = store.Body(m.Id) ?? SaveBody(m.Id, msg);
         var files = withFiles ? FileParts(msg, html).Select(x => x.A with { Data = Decode(x.P) }).ToList() : [];
         return new(msg.From.ToString(), msg.ReplyTo.ToString(), msg.To.ToString(), msg.Cc.ToString(), msg.Subject ?? "", m.Received, html,
-            msg.MessageId is { } id ? $"<{id}>" : null, string.Join(' ', msg.References.Select(r => $"<{r}>")), null, files);
+            msg.MessageId is { } id ? $"<{id}>" : null, string.Join(' ', msg.References.Select(r => $"<{r}>")), null, files,
+            msg.Bcc.ToString(), msg.InReplyTo is { Length: > 0 } to ? $"<{to}>" : null);
     }
 
     // Sends by SMTP, then files a copy in Sent, read, as the server keeps none of what goes out (Sonar reads its Sent folder for replies).

@@ -222,6 +222,10 @@ public sealed class Store
         return [.. seen.Values.OrderByDescending(p => p.Sent)];
     }
 
+    // Who a stored message went to, To and Cc together, as an address box takes them: the demo's drafts open with it.
+    public string SentTo(string msgId) => string.Join("; ", Query("SELECT to_cc FROM messages WHERE id=$a AND to_cc IS NOT NULL", r => r.GetString(0), msgId)
+        .SelectMany(j => JsonSerializer.Deserialize<string[][]>(j) ?? []).Select(p => p[0] == "" ? p[1] : $"{p[0]} <{p[1]}>"));
+
     public string? Body(string msgId) => Query("SELECT body FROM messages WHERE id=$a", r => r.IsDBNull(0) ? null : r.GetString(0), msgId).SingleOrDefault();
 
     public void SaveBody(string msgId, string html) => Exec("UPDATE messages SET body=$a WHERE id=$b", html, msgId);
@@ -389,6 +393,10 @@ public sealed class Store
             S(3, "Training times", 30, "Ana Smith", "Ben Jones", "Cara Lee"), S(4, "Referee for Saturday", 50, "Dan Moss", "Eve Hart"),
             S(5, "Thanks for the photos", 70, "Femi Ade"))}}],"@odata.deltaLink":"demo"}""");
         ApplyDelta("sentitems", sent.RootElement);
+        // A draft to open, finish and send, to someone new: sending it leaves who is suggested first as it was.
+        ApplyOne("drafts", DemoMsg("draft-demo1", "demo@example.com", "Minibus for the away game", "Hi Gus, can you drive the minibus on Saturday?", now.AddHours(-2), true, [P("Gus Field")]));
+        SaveBody("draft-demo1", "<p>Hi Gus,</p><p>Can you drive the minibus on Saturday?</p>");
+        SaveFiles("draft-demo1", []);
         SaveBody("demo1", "<p>Hi all,</p><p>Three items for Monday:</p><ol><li>Fixtures list</li><li>Kit order</li><li>The new booking page</li></ol><p>See you at 9.</p><img src=\"https://example.com/tracker.png\" alt=\"Remote picture (blocked)\">");
         // A receipt with a dark design of its own, as big senders send: the dark reading pane shows it in that design (MailLook).
         SaveBody("demo2", "<style>.card{background:#f2f2f2;color:#111;padding:16px 24px}.big{font-size:28px;font-weight:700}"

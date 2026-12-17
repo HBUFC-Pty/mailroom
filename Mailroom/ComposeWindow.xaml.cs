@@ -38,6 +38,7 @@ public sealed partial class ComposeWindow : Window
     bool done; // sent or discarded: close without asking
     bool locked; // from Send until it goes or comes back: what is sent is what was there at Send
     TaskCompletionSource<bool>? waiting; // a sent mail's wait: true sends it now, false is Undo
+    public bool FromDrafts { get; set; } // a draft opened from Drafts: closing leaves it there as it was
 
     // people: who mail goes to, ranked (Store.People), suggested in To, Cc and Bcc.
     public ComposeWindow(IReadOnlyList<Account> senders, Draft start, Func<Draft, Task> send, IReadOnlyList<Person> people)
@@ -69,6 +70,7 @@ public sealed partial class ComposeWindow : Window
         FromBox.SelectedItem = senders.FirstOrDefault(a => a.Id == start.AccountId) ?? senders.FirstOrDefault();
         ToBox.Text = start.To;
         CcBox.Text = start.Cc;
+        BccBox.Text = start.Bcc;
         SubjectBox.Text = start.Subject;
         Subject_TextChanged(SubjectBox, null!);
         StatusText.Text = senders.Count == 0 ? "Add a Gmail or other mail (IMAP) account to send mail." : "";
@@ -306,12 +308,13 @@ public sealed partial class ComposeWindow : Window
 
     async void Discard_Click(object sender, RoutedEventArgs e) => await TryClose();
 
-    // ponytail: no drafts yet, so closing with changes asks before they are lost; save to Drafts when drafts are built
+    // ponytail: nothing is saved to Drafts yet, so closing with changes asks before they are lost; save there when that is built
     async Task TryClose()
     {
-        var changed = ToBox.Text != start.To || CcBox.Text != start.Cc || BccBox.Text != "" || SubjectBox.Text != start.Subject
+        var changed = ToBox.Text != start.To || CcBox.Text != start.Cc || BccBox.Text != start.Bcc || SubjectBox.Text != start.Subject
             || !files.SequenceEqual(start.Files ?? []) || await Html() != startHtml;
-        if (changed && !await Ask("Discard this message?", "It has not been sent, and Mailroom does not keep drafts yet.", "Discard")) return;
+        if (changed && !(FromDrafts ? await Ask("Discard your changes?", "The draft stays in Drafts as it was. Mailroom does not save changes to drafts yet.", "Discard changes")
+            : await Ask("Discard this message?", "It has not been sent, and Mailroom does not keep drafts yet.", "Discard"))) return;
         done = true;
         Close();
     }

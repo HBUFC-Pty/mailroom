@@ -16,20 +16,26 @@ public sealed record Person(string Name, string Address, int Sent)
     public override string ToString() => Name != "" ? $"{Name}, {Address}" : Address; // what a screen reader says for it
 }
 
-// The message being answered or forwarded, as its headers have it. Files carry their data, for a forward.
+// The message being answered or forwarded, or a draft being finished, as its headers have it. Files carry their data, for a
+// forward or a draft. Bcc and In-Reply-To only count for a draft: they are its own, to send as they are.
 public sealed record Original(string From, string ReplyTo, string To, string Cc, string Subject, DateTimeOffset Sent, string Html,
-    string? MessageId = null, string? References = null, string? ThreadId = null, IReadOnlyList<Attachment>? Files = null);
+    string? MessageId = null, string? References = null, string? ThreadId = null, IReadOnlyList<Attachment>? Files = null,
+    string Bcc = "", string? InReplyTo = null);
 
 // What goes into a new mail, a reply or a forward, and the message as it is sent. No UI here, so check/ can test it.
 public static class Compose
 {
-    public enum Kind { New, Reply, ReplyAll, Forward }
+    public enum Kind { New, Reply, ReplyAll, Forward, Draft }
 
     // Outlook style: RE: or FW: once, the original under a From/Sent/To/Subject block, you left out of Reply all,
-    // and an answer to your own mail going to the people it went to.
+    // and an answer to your own mail going to the people it went to. A draft opens as it was saved, still in the
+    // conversation it answers (Gmail's thread goes with it only then: new mail starts its own).
     public static Draft Start(Kind kind, long accountId, string me, Original? o)
     {
         if (o == null || kind == Kind.New) return new(accountId, "", "", "", "", "<div><br></div>");
+        if (kind == Kind.Draft)
+            return new(accountId, o.To, o.Cc, o.Bcc, o.Subject, o.Html, InReplyTo: o.InReplyTo, References: o.References,
+                ThreadId: string.IsNullOrWhiteSpace(o.InReplyTo) ? null : o.ThreadId, Files: o.Files);
         if (kind == Kind.Forward) return new(accountId, "", "", "", Prefix("FW: ", o.Subject, "fw:", "fwd:"), Quote(o), Files: o.Files);
         var target = o.ReplyTo != "" ? o.ReplyTo : o.From;
         if (IsOnly(target, me)) target = o.To;
