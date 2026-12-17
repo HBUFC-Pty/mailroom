@@ -437,9 +437,19 @@ public sealed partial class MainWindow : Window
 
     void Forward_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Forward);
 
-    // A compose window: empty for New mail (from the open folder's account), or answering or forwarding the open message from its account.
-    // Claude names the message, can pick the account, and fills in the draft, or with send has it sent at once.
-    // Returns why not, or null once the window is open or the message is sent.
+    void Edit_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Draft);
+
+    // Double-clicking a draft opens it to finish, as in Outlook; other mail opens on one click already.
+    void MsgList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is MsgItem { M: var m } && IsDraft(m)) _ = Write(Compose.Kind.Draft, m);
+    }
+
+    bool IsDraft(Msg m) => store.Folders(m.AccountId).Any(f => f.Id == m.FolderId && f.Name == "Drafts");
+
+    // A compose window: empty for New mail (from the open folder's account), answering or forwarding the open message from its
+    // account, or the open draft as it was saved. Claude names the message, can pick the account, and fills in the draft, or with
+    // send has it sent at once. Returns why not, or null once the window is open or the message is sent.
     async Task<string?> Write(Compose.Kind kind, Msg? m = null, Account? from = null, Func<Draft, Draft>? fill = null, bool send = false)
     {
         var senders = store.Accounts().Where(a => demo || GmailSync.Owns(a) || ImapSync.Owns(a)).ToList();
@@ -447,22 +457,24 @@ public sealed partial class MainWindow : Window
         if (kind != Compose.Kind.New && m == null) return "Pick a message first.";
         if (from != null && !senders.Contains(from)) return $"Mailroom cannot send from {from.Email} yet.";
         var account = m != null ? store.AccountOf(m.Id) : from ?? senders.FirstOrDefault(a => store.Folders(a.Id).Any(f => f.Id == folderId)) ?? senders.FirstOrDefault();
+        var draft = kind == Compose.Kind.Draft;
+        var withFiles = kind == Compose.Kind.Forward || draft;
         Original? o = null;
         if (m != null)
         {
             try
             {
-                if (kind == Compose.Kind.Forward) StatusText.Text = "Getting the message and its files";
-                o = ImapSync.Owns(account!) ? await imap!.OriginalAsync(m, kind == Compose.Kind.Forward)
-                    : demo ? new($"{m.Sender} <sender@example.com>", "", account!.Email, "", m.Subject, m.Received, store.Body(m.Id) ?? "<p>" + WebUtility.HtmlEncode(m.Preview) + "</p>",
+                if (withFiles) StatusText.Text = "Getting the message and its files";
+                o = ImapSync.Owns(account!) ? await imap!.OriginalAsync(m, withFiles)
+                    : demo ? new($"{m.Sender} <sender@example.com>", "", draft ? store.SentTo(m.Id) : account!.Email, "", m.Subject, m.Received, store.Body(m.Id) ?? "<p>" + WebUtility.HtmlEncode(m.Preview) + "</p>",
                         $"<{m.Id}@demo.example.com>", Files: store.Files(m.Id))
-                    : GmailSync.Owns(account!) ? await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).OriginalAsync(m, kind == Compose.Kind.Forward)
+                    : GmailSync.Owns(account!) ? await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).OriginalAsync(m, withFiles)
                     : throw new SignInNeededException("Answering Microsoft 365 mail comes with Microsoft 365 sign-in.");
-                if (kind == Compose.Kind.Forward) StatusText.Text = "";
+                if (withFiles) StatusText.Text = "";
             }
             catch (Exception ex) when (ex is HttpRequestException or SignInNeededException)
             {
-                StatusText.Text = ex is SignInNeededException ? ex.Message : "Could not load that message to answer it: " + ex.Message;
+                StatusText.Text = ex is SignInNeededException ? ex.Message : "Could not load that message: " + ex.Message;
                 return StatusText.Text;
             }
         }
@@ -470,7 +482,7 @@ public sealed partial class MainWindow : Window
         d = fill?.Invoke(d) ?? d;
         if (!send)
         {
-            new ComposeWindow(senders, d, Send, store.People()).Activate();
+            new ComposeWindow(senders, d, draft ? x => SendDraft(x, m!) : Send, store.People()) { FromDrafts = draft }.Activate();
             return null;
         }
         if (!senders.Any(s => s.Id == d.AccountId)) return $"Mailroom cannot send from {account?.Email ?? "an account"} yet.";
@@ -493,6 +505,19 @@ public sealed partial class MainWindow : Window
         }
         else await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).SendAsync(d);
         StatusText.Text = "Sent: " + (d.Subject == "" ? "(no subject)" : d.Subject);
+    }
+
+    // A draft that was opened and sent leaves Drafts, as in Outlook: Gmail deletes it (the sent copy is in Sent Items), other
+    // mail moves it to Deleted Items. Should that fail the mail has still gone, so the window closes and the status bar says so.
+    async Task SendDraft(Draft d, Msg draft)
+    {
+        await Send(d);
+        try
+        {
+            if (GmailSync.Owns(store.AccountOf(draft.Id))) { await gmail!.DropDraftAsync(draft); Refresh(); }
+            else if (await Change(draft, to: "deleteditems") is { } why) StatusText.Text = "Sent, but the draft is still in Drafts. " + why;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or SignInNeededException) { StatusText.Text = "Sent, but the draft is still in Drafts: " + ex.Message; }
     }
 
     void MoveMenu_Opening(object sender, object e)
@@ -581,6 +606,7 @@ public sealed partial class MainWindow : Window
         ReadFrom.Text = m.Who;
         ReadInitial.Text = (m.Who == m.Sender ? m.Sender : m.To).FirstOrDefault(char.IsLetterOrDigit).ToString().ToUpperInvariant().Trim('\0');
         ReadIn.Text = "In " + account.Email;
+        EditButton.Visibility = IsDraft(m) ? Visibility.Visible : Visibility.Collapsed;
         ReadDate.Text = m.Received.LocalDateTime.ToString("ddd d MMM, HH:mm");
         html = store.Body(m.Id) ?? WebUtility.HtmlEncode(m.Preview);
         senderEmail = m.SenderEmail;

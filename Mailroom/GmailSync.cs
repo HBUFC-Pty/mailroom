@@ -323,7 +323,8 @@ public sealed class GmailSync
         return address;
     }
 
-    // The message being answered or forwarded: its headers, Gmail thread and body, and for a forward its files with their contents.
+    // The message being answered, forwarded or finished (a draft): its headers, Gmail thread and body, and for a forward or a
+    // draft its files with their contents.
     public async Task<Original> OriginalAsync(Msg m, bool withFiles)
     {
         var token = await TokenAsync(store.AccountOf(m.Id).Email);
@@ -334,7 +335,31 @@ public sealed class GmailSync
         List<Attachment> files = [];
         if (withFiles)
             foreach (var a in Files.FromGmail(r.GetProperty("payload"), html)) files.Add(a with { Data = await FileAsync(token, Key(m.Id), r, a.Id) });
-        return new(H("From"), H("Reply-To"), H("To"), H("Cc"), H("Subject"), m.Received, html, H("Message-ID"), H("References"), r.GetProperty("threadId").GetString(), files);
+        return new(H("From"), H("Reply-To"), H("To"), H("Cc"), H("Subject"), m.Received, html, H("Message-ID"), H("References"), r.GetProperty("threadId").GetString(), files,
+            H("Bcc"), Header(r, "In-Reply-To"));
+    }
+
+    // A draft that was opened and sent leaves Drafts, deleted as Gmail deletes a draft it sends (the sent copy is in Sent).
+    // Gmail gives a draft an id of its own, so it is found by its message. One changed elsewhere since has a new message
+    // and stays, as it should; so does one already gone.
+    // ponytail: reads the draft list 500 at a time until it finds it; ask with q=rfc822msgid: if someone keeps thousands
+    public async Task DropDraftAsync(Msg m)
+    {
+        var a = store.AccountOf(m.Id);
+        var token = await TokenAsync(a.Email);
+        for (string? page = null; ;)
+        {
+            using var r = await CallAsync(token, "drafts?maxResults=500" + (page == null ? "" : "&pageToken=" + page), default);
+            if (r.RootElement.TryGetProperty("drafts", out var ds))
+                foreach (var d in ds.EnumerateArray().Where(x => x.GetProperty("message").GetProperty("id").GetString() == Key(m.Id)))
+                {
+                    using var _ = await CallAsync(token, $"drafts/{d.GetProperty("id").GetString()}", default, HttpMethod.Delete);
+                    store.SaveCopies(a.Id, [(Key(m.Id), [], null)]);
+                    return;
+                }
+            page = r.RootElement.TryGetProperty("nextPageToken", out var pt) ? pt.GetString() : null;
+            if (page == null) { kick.TrySetResult(); return; } // not a draft now: sync shows Drafts as Gmail has it
+        }
     }
 
     // Sends through Gmail, which files it in Sent and, with the thread id, in the conversation it answers.
@@ -522,6 +547,7 @@ public sealed class GmailSync
             using var req = new HttpRequestMessage(method ?? HttpMethod.Get, url) { Content = json switch { null => null, Func<HttpContent> make => make(), _ => JsonContent.Create(json) } };
             req.Headers.Authorization = new("Bearer", token);
             using var res = await http.SendAsync(req, ct);
+            if (res.StatusCode == HttpStatusCode.NoContent || res.IsSuccessStatusCode && res.Content.Headers.ContentLength == 0) return JsonDocument.Parse("{}"); // a delete answers with nothing
             if (res.IsSuccessStatusCode) return await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             var body = await res.Content.ReadAsStringAsync(ct);
             // Over the per-user quota (counted per minute): Gmail answers 429, or 403 "Quota exceeded" / rateLimitExceeded.

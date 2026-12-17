@@ -2,7 +2,7 @@
 Clicks through Mailroom's demo mailbox the way a person does, with real mouse clicks and key presses, and checks what the
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending (after its wait, and Undo in it), answering
-and forwarding mail works (in the demo, Send only files the message in Sent Items), as do hiding a folder, trusting
+and forwarding mail works (in the demo, Send only files the message in Sent Items), as do finishing and sending a draft, hiding a folder, trusting
 a sender, leaving a mailing list with Unsubscribe, putting unread mail first, attachments (saved through the Windows save box, attached through the open box, forwarded), the
 calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
@@ -401,6 +401,26 @@ $tests = [ordered]@{
         Click (Named 'Discard message') 'Discard'
         Check 'an untouched forward closes without asking' (Shut) ''
         Main
+
+        # A draft: double-click or Edit opens it as it was saved; sent, it leaves Drafts and is in Sent Items.
+        $draft = 'Minibus for the away game'
+        Check 'mail that is not a draft offers no Edit' ($null -eq (Named 'Edit this draft')) ''
+        Click (Folder 'Drafts') 'Drafts'
+        Click (Row $draft) 'the draft' -Double
+        Check 'double-clicking a draft opens it in a compose window' (Compose $draft) ''
+        Click (Named 'Discard message') 'Discard'
+        Check 'an untouched draft closes without asking' (Shut) ''
+        Main
+        Click (Named 'Edit this draft') 'Edit'
+        Check 'Edit opens the draft too' (Compose $draft) ''
+        Check 'as it was saved, to whom it was going' { (Value 'To') -eq 'Gus Field <gus@club.example>' -and (Value 'Subject') -eq $draft } { "To: $(Value 'To'), Subject: $(Value 'Subject')" }
+        Click (Named 'Send') 'Send the draft'
+        Check 'Send closes the draft once its wait is over' (Shut 60) ''  # the wait, then sending, then moving the draft: 11 s here
+        Main
+        Check 'the sent draft leaves Drafts' { $null -eq (Row $draft) } { (Order) -join ' | ' }
+        Click (Folder 'Sent Items') 'Sent Items'
+        Check 'and is in Sent Items, to whom it went' { (Row $draft).Current.Name -like "To: Gus Field, $draft*" } { (Order) -join ' | ' }
+        Click (Folder 'Archive') 'Archive folder'
 
         # Hiding a folder: it goes into a closed [hidden] group, which opens and closes when picked; Show folder puts it back.
         Click (Folder 'Drafts') 'Drafts' -Right
