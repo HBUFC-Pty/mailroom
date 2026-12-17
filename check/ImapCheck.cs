@@ -156,6 +156,19 @@ static class ImapCheck
         await imap.SyncAsync(a);
         Ok(copy.Flags!.Value.HasFlag(MessageFlags.Seen) && copy.Headers?["Bcc"] == "boss@club.example" && In("Hello from Mailroom", "Sent Items").IsRead, "smtp: a read copy in Sent, Bcc kept there");
 
+        // Drafts: saved in the server's Drafts, marked as a draft, Bcc kept. Once its text is on this PC it opens again from its
+        // headers alone, the file's contents left to come after.
+        await imap.SaveDraftAsync(new Draft(a.Id, "Ana <ana@club.example>", "", "boss@club.example", "Half written", "<p>So far</p>", "So far",
+            Files: [new("1", "a.txt", "text/plain", 2, [104, 105])]));
+        var draft = await There((await All()).Single(f => f.Attributes.HasFlag(FolderAttributes.Drafts)), "Half written");
+        await imap.SyncAsync(a);
+        var dm = In("Half written", "Drafts");
+        await imap.BodyAsync(dm.Id);
+        var od = await imap.OriginalAsync(dm, true);
+        Ok(draft.Flags!.Value.HasFlag(MessageFlags.Draft) && draft.Headers?["Bcc"] == "boss@club.example" && od.To.Contains("ana@club.example") && od.Bcc == "boss@club.example"
+            && od.Html.Contains("So far") && od.Files!.Single() is { Name: "a.txt", Data: null } df && (await imap.FileAsync(dm.Id, df)).SequenceEqual(new byte[] { 104, 105 }),
+            "imap: a draft saved in Drafts, opened again from its headers, its file after");
+
         // A folder made again gets new uids (UIDVALIDITY): its mail loads afresh instead of matching the old uids.
         var lists = await root.CreateAsync("Lists", true);
         await lists!.AppendAsync(Mail("Old <old@club.example>", "Old list mail", "x"), MessageFlags.None);

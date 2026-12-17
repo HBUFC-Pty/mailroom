@@ -324,7 +324,7 @@ public sealed class GmailSync
     }
 
     // The message being answered, forwarded or finished (a draft): its headers, Gmail thread and body, and for a forward or a
-    // draft its files with their contents.
+    // draft the list of its files. Their contents come after (FileAsync), so a file does not hold up the window.
     public async Task<Original> OriginalAsync(Msg m, bool withFiles)
     {
         var token = await TokenAsync(store.AccountOf(m.Id).Email);
@@ -332,68 +332,95 @@ public sealed class GmailSync
         var r = d.RootElement;
         string H(string n) => Header(r, n) ?? "";
         var html = store.Body(m.Id) ?? SaveBody(m.Id, r);
-        List<Attachment> files = [];
-        if (withFiles)
-            foreach (var a in Files.FromGmail(r.GetProperty("payload"), html)) files.Add(a with { Data = await FileAsync(token, Key(m.Id), r, a.Id) });
-        return new(H("From"), H("Reply-To"), H("To"), H("Cc"), H("Subject"), m.Received, html, H("Message-ID"), H("References"), r.GetProperty("threadId").GetString(), files,
-            H("Bcc"), Header(r, "In-Reply-To"));
+        return new(H("From"), H("Reply-To"), H("To"), H("Cc"), H("Subject"), m.Received, html, H("Message-ID"), H("References"), r.GetProperty("threadId").GetString(),
+            withFiles ? Files.FromGmail(r.GetProperty("payload"), html) : [], H("Bcc"), Header(r, "In-Reply-To"));
+    }
+
+    // Gmail gives a draft an id of its own, so it is found by its message; null when that message is no longer a draft (changed
+    // or sent elsewhere since).
+    // ponytail: reads the draft list 500 at a time until it finds it; ask with q=rfc822msgid: if someone keeps thousands
+    async Task<string?> DraftIdAsync(string token, string key)
+    {
+        for (string? page = null; ;)
+        {
+            using var r = await CallAsync(token, "drafts?maxResults=500" + (page == null ? "" : "&pageToken=" + page), default);
+            if (r.RootElement.TryGetProperty("drafts", out var ds)
+                && ds.EnumerateArray().FirstOrDefault(x => x.GetProperty("message").GetProperty("id").GetString() == key) is { ValueKind: JsonValueKind.Object } d)
+                return d.GetProperty("id").GetString();
+            page = r.RootElement.TryGetProperty("nextPageToken", out var pt) ? pt.GetString() : null;
+            if (page == null) return null;
+        }
     }
 
     // A draft that was opened and sent leaves Drafts, deleted as Gmail deletes a draft it sends (the sent copy is in Sent).
-    // Gmail gives a draft an id of its own, so it is found by its message. One changed elsewhere since has a new message
-    // and stays, as it should; so does one already gone.
-    // ponytail: reads the draft list 500 at a time until it finds it; ask with q=rfc822msgid: if someone keeps thousands
+    // One changed elsewhere since has a new message and stays, as it should; so does one already gone.
     public async Task DropDraftAsync(Msg m)
     {
         var a = store.AccountOf(m.Id);
         var token = await TokenAsync(a.Email);
-        for (string? page = null; ;)
+        if (await DraftIdAsync(token, Key(m.Id)) is { } id)
         {
-            using var r = await CallAsync(token, "drafts?maxResults=500" + (page == null ? "" : "&pageToken=" + page), default);
-            if (r.RootElement.TryGetProperty("drafts", out var ds))
-                foreach (var d in ds.EnumerateArray().Where(x => x.GetProperty("message").GetProperty("id").GetString() == Key(m.Id)))
-                {
-                    using var _ = await CallAsync(token, $"drafts/{d.GetProperty("id").GetString()}", default, HttpMethod.Delete);
-                    store.SaveCopies(a.Id, [(Key(m.Id), [], null)]);
-                    return;
-                }
-            page = r.RootElement.TryGetProperty("nextPageToken", out var pt) ? pt.GetString() : null;
-            if (page == null) { kick.TrySetResult(); return; } // not a draft now: sync shows Drafts as Gmail has it
+            using var _ = await CallAsync(token, $"drafts/{id}", default, HttpMethod.Delete);
+            store.SaveCopies(a.Id, [(Key(m.Id), [], null)]);
         }
+        else kick.TrySetResult(); // not a draft now: sync shows Drafts as Gmail has it
+    }
+
+    // Saves a message in Gmail's Drafts, through the upload address as a send goes, files and all. A draft opened from Drafts
+    // (old) is updated in place, as Gmail's own Save does; if it has gone meanwhile, this is saved as a new one.
+    public async Task SaveDraftAsync(Draft d, Msg? old)
+    {
+        var a = store.Accounts().Single(x => x.Id == d.AccountId);
+        var token = await TokenAsync(a.Email);
+        var mime = Compose.Mime(d, new MailAddress(a.Email, await NameAsync(token, a.Email)));
+        var id = old == null ? null : await DraftIdAsync(token, Key(old.Id));
+        await Forbidden(a.Email, "save drafts in", () => CallAsync(token, "https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts" + (id == null ? "" : "/" + id) + "?uploadType=multipart",
+            default, id == null ? HttpMethod.Post : HttpMethod.Put, Upload(mime, new { message = d.ThreadId == null ? (object)new { } : new { threadId = d.ThreadId } })));
+        if (id != null) store.SaveCopies(a.Id, [(Key(old!.Id), [], null)]); // the old message is gone; the new one comes with the sync below
+        kick.TrySetResult(); // sync now, so it shows in Drafts
     }
 
     // Sends through Gmail, which files it in Sent and, with the thread id, in the conversation it answers.
-    // From carries the display name Gmail has for the address.
     public async Task SendAsync(Draft d)
     {
         var a = store.Accounts().Single(x => x.Id == d.AccountId);
         var token = await TokenAsync(a.Email);
-        var name = "";
+        var mime = Compose.Mime(d, new MailAddress(a.Email, await NameAsync(token, a.Email)));
+        await Forbidden(a.Email, "send from", () => CallAsync(token, "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart", default, HttpMethod.Post,
+            Upload(mime, d.ThreadId == null ? (object)new { } : new { threadId = d.ThreadId })));
+        kick.TrySetResult(); // sync now, so it shows in Sent Items
+    }
+
+    // The display name Gmail has for the address, for From; none and recipients see the bare address.
+    async Task<string> NameAsync(string token, string email)
+    {
         try
         {
             using var s = await CallAsync(token, "settings/sendAs", default);
-            name = s.RootElement.GetProperty("sendAs").EnumerateArray()
-                .Where(x => x.GetProperty("sendAsEmail").GetString()!.Equals(a.Email, StringComparison.OrdinalIgnoreCase))
+            return s.RootElement.GetProperty("sendAs").EnumerateArray()
+                .Where(x => x.GetProperty("sendAsEmail").GetString()!.Equals(email, StringComparison.OrdinalIgnoreCase))
                 .Select(x => x.TryGetProperty("displayName", out var n) ? n.GetString() : null).FirstOrDefault() ?? "";
         }
-        catch (HttpRequestException) { } // no name: recipients see the bare address
-        // The upload address takes the message as it is, up to 35 MB, so 25 MB of files fit once encoded; the thread id goes beside it.
-        var mime = Encoding.UTF8.GetBytes(Compose.Mime(d, new MailAddress(a.Email, name)));
-        HttpContent Upload()
-        {
-            var message = new ByteArrayContent(mime);
-            message.Headers.ContentType = new("message/rfc822");
-            return new MultipartContent("related") { JsonContent.Create(d.ThreadId == null ? (object)new { } : new { threadId = d.ThreadId }), message };
-        }
-        try
-        {
-            using var _ = await CallAsync(token, "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart", default, HttpMethod.Post, (Func<HttpContent>)Upload);
-        }
+        catch (HttpRequestException) { return ""; }
+    }
+
+    // A message for Gmail's upload address, made afresh for each try: it takes the message as it is, up to 35 MB, so 25 MB of
+    // files fit once encoded, with the JSON (thread id, or the draft around it) beside it.
+    static Func<HttpContent> Upload(string mime, object json) => () =>
+    {
+        var message = new ByteArrayContent(Encoding.UTF8.GetBytes(mime));
+        message.Headers.ContentType = new("message/rfc822");
+        return new MultipartContent("related") { JsonContent.Create(json), message };
+    };
+
+    // An account signed in before Mailroom could write mail is asked to sign in again.
+    static async Task Forbidden(string email, string what, Func<Task<JsonDocument>> call)
+    {
+        try { using var _ = await call(); }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Forbidden && e.Message.Contains("insufficient", StringComparison.OrdinalIgnoreCase))
         {
-            throw new SignInNeededException($"To send from {a.Email}, choose Add account, then Gmail, and sign in once more.");
+            throw new SignInNeededException($"To {what} {email}, choose Add account, then Gmail, and sign in once more.");
         }
-        kick.TrySetResult(); // sync now, so it shows in Sent Items
     }
 
     static string? Header(JsonElement m, string name) => m.TryGetProperty("payload", out var p) && p.TryGetProperty("headers", out var hs)

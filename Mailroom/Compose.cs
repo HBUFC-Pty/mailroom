@@ -16,8 +16,9 @@ public sealed record Person(string Name, string Address, int Sent)
     public override string ToString() => Name != "" ? $"{Name}, {Address}" : Address; // what a screen reader says for it
 }
 
-// The message being answered or forwarded, or a draft being finished, as its headers have it. Files carry their data, for a
-// forward or a draft. Bcc and In-Reply-To only count for a draft: they are its own, to send as they are.
+// The message being answered or forwarded, or a draft being finished, as its headers have it. Files, for a forward or a
+// draft, may come without their data: the compose window opens at once and fetches it before Send or Save. Bcc and
+// In-Reply-To only count for a draft: they are its own, to send as they are.
 public sealed record Original(string From, string ReplyTo, string To, string Cc, string Subject, DateTimeOffset Sent, string Html,
     string? MessageId = null, string? References = null, string? ThreadId = null, IReadOnlyList<Attachment>? Files = null,
     string Bcc = "", string? InReplyTo = null);
@@ -95,7 +96,8 @@ public static class Compose
     }
 
     // The whole message for Gmail's send call (RFC 5322): Bcc stays in, Gmail delivers to it and takes it out of what others get.
-    // With files, the text and HTML go first inside multipart/mixed, then each file.
+    // With files, the text and HTML go first inside multipart/mixed, then each file. A draft may hold an address still being
+    // typed: an address box that does not parse goes in as typed, so it comes back that way (a send checks them first).
     public static string Mime(Draft d, MailAddress from)
     {
         var b = "mailroom-" + Guid.NewGuid().ToString("N");
@@ -167,7 +169,11 @@ public static class Compose
 
     static string E(string s) => WebUtility.HtmlEncode(s);
 
-    static string Addresses(string field) => string.Join(",\r\n ", Parse(field).Select(Address));
+    static string Addresses(string field)
+    {
+        try { return string.Join(",\r\n ", Parse(field).Select(Address)); }
+        catch (FormatException) { return Words(field.Trim()); }
+    }
 
     static string Address(MailAddress a) => a.DisplayName == "" ? a.Address
         : (Ascii(a.DisplayName) ? "\"" + a.DisplayName.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"" : Words(a.DisplayName)) + " <" + a.Address + ">";

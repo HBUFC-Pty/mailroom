@@ -2,7 +2,7 @@
 Clicks through Mailroom's demo mailbox the way a person does, with real mouse clicks and key presses, and checks what the
 window shows after each step: which message is open, whether it stays open, read and flag state, where mail went, and
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending (after its wait, and Undo in it), answering
-and forwarding mail works (in the demo, Send only files the message in Sent Items), as do finishing and sending a draft, hiding a folder, trusting
+and forwarding mail works (in the demo, Send only files the message in Sent Items), as do saving a message in Drafts, finishing and sending a draft, hiding a folder, trusting
 a sender, leaving a mailing list with Unsubscribe, putting unread mail first, attachments (saved through the Windows save box, attached through the open box, forwarded), the
 calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
@@ -420,6 +420,30 @@ $tests = [ordered]@{
         Check 'the sent draft leaves Drafts' { $null -eq (Row $draft) } { (Order) -join ' | ' }
         Click (Folder 'Sent Items') 'Sent Items'
         Check 'and is in Sent Items, to whom it went' { (Row $draft).Current.Name -like "To: Gus Field, $draft*" } { (Order) -join ' | ' }
+
+        # Saving: closing a message with something in it offers to keep it in Drafts; it opens again as saved, and saved again
+        # it takes the old one's place.
+        function CloseWindow { $win.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+        Click (Named 'New mail') 'New mail'
+        Compose 'New message' | Out-Null
+        Click (Field 'To') 'To'; Typed 'cara@club.example'
+        Click (Named 'Message body') 'the message body'; Typed 'Can we have pitch 3?'
+        Click (Field 'Subject') 'Subject'; Typed 'Pitch booking'
+        CloseWindow
+        Check 'closing a message with changes offers to save it' { [Input]::IsWindow($hwnd) -and $null -ne (Named 'Save') -and $null -ne (Named 'Keep writing') } { (Texts) -join ' | ' }
+        Click (Named 'Save') 'Save, in the question'
+        Check 'Save closes the window' (Shut 20) ''
+        Main
+        Click (Folder 'Drafts') 'Drafts'
+        Check 'the saved message is in Drafts, to whom it goes' { (Row 'Pitch booking').Current.Name -like 'To: cara@club.example, Pitch booking*' } { (Order) -join ' | ' }
+        Click (Row 'Pitch booking') 'the saved draft' -Double
+        Check 'it opens as it was saved' { (Compose 'Pitch booking') -and (Value 'To') -eq 'cara@club.example' } { "To: $(Value 'To')" }
+        Click (Field 'Subject') 'Subject'; Typed '{END} on Sunday'
+        CloseWindow
+        Click (Named 'Save') 'Save, in the question'
+        Check 'saved again, it closes' (Shut 20) ''
+        Main
+        Check 'and takes the old one''s place in Drafts' { $null -ne (Row 'Pitch booking on Sunday') -and @(Order | Where-Object { $_ -like '*Pitch booking*' }).Count -eq 1 } { (Order) -join ' | ' }
         Click (Folder 'Archive') 'Archive folder'
 
         # Hiding a folder: it goes into a closed [hidden] group, which opens and closes when picked; Show folder puts it back.
@@ -474,6 +498,18 @@ $tests = [ordered]@{
         Click (Named 'Discard message') 'Discard'
         Check 'an untouched forward with a file closes without asking' (Shut) ''
         Main
+        # The file's contents come after the window opens (here, as from Gmail, a moment later); saved, it goes along.
+        Click (Named 'Forward') 'Forward, again'
+        Compose "FW: $invoice" | Out-Null
+        Click (Field 'To') 'To'; Typed 'dan@club.example'
+        CloseWindow
+        Click (Named 'Save') 'Save, in the question'
+        Check 'a forward with a file saves' (Shut 20) ''
+        Main
+        Click (Folder 'Drafts') 'Drafts'
+        Click (Row "FW: $invoice") 'the saved forward'
+        Check 'the saved forward keeps its file' { $null -ne (Button 'Receipt 2026-118.pdf, ') } { (Buttons) -join ' | ' }
+        Click (Folder 'All inboxes') 'All inboxes'
         Click (Named 'New mail') 'New mail'
         Compose 'New message' | Out-Null
         # Address suggestions, from the demo's sent mail: To lists the 5 people mail goes to most, a letter narrows them to
