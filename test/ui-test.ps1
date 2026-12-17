@@ -4,7 +4,7 @@ window shows after each step: which message is open, whether it stays open, read
 that the folder pane and the rows below hold still while a message is marked read (or several, clicked quickly), and that writing, sending (after its wait, and Undo in it), answering
 and forwarding mail works (in the demo, Send only files the message in Sent Items), as do saving a message in Drafts, finishing and sending a draft, hiding a folder, trusting
 a sender, leaving a mailing list with Unsubscribe, putting unread mail first, attachments (saved through the Windows save box, attached through the open box, forwarded), the
-calendar (week, month and day, and flagged mail in To do opening in Mail), and closing the
+calendar (the month's day cards, and flagged mail in To do opening in Mail), and closing the
 window to the notification area, where starting Mailroom again brings the same window back. It runs three
 times: with changes
 going through; with every change failing (--demo-offline), where what was shown must come back and a failed send keeps
@@ -541,14 +541,17 @@ $tests = [ordered]@{
         Click (Row $agenda) $agenda
         Click (Named 'Flag') 'Flag'
         Click (Named 'Calendar') 'Calendar'
-        Check 'Calendar opens on this week, in place of the mail, with today''s events' { $null -eq (Named 'Messages') -and $null -ne (Button 'Training, ') -and $null -ne (Button 'Kit fitting, ') } { (Buttons) -join ' | ' }
-        Click (Named 'Month') 'Month'
-        Check 'Month shows tomorrow''s meeting and the task on its day' { $null -ne (Button 'Committee meeting, ') -and $null -ne (Button 'To do: Send the kit order') } { (Buttons) -join ' | ' }
-        Click (Named 'Day') 'Day'
-        Click (Named 'Next') 'Next'
-        Check 'Day, then Next: tomorrow, with only its meeting' { $null -ne (Button 'Committee meeting, ') -and $null -eq (Button 'Training, ') } { (Buttons) -join ' | ' }
+        Check 'Calendar opens on this month, in place of the mail, with today''s events' { $null -eq (Named 'Messages') -and $null -ne (Button 'Training, 18:00 to 19:30, Pitch 1') -and $null -ne (Button 'Kit fitting, ') } { (Buttons) -join ' | ' }
+        # Tomorrow's meeting and the task due in two days are in next month's cards on the last days of a month.
+        if ((Get-Date).AddDays(1).Month -ne (Get-Date).Month) { Click (Named 'Next') 'Next' }
+        Check 'the month shows tomorrow''s meeting' { $null -ne (Button 'Committee meeting, ') } { (Buttons) -join ' | ' }
         Click (Named 'Today') 'Today'
-        Click (Named 'Week') 'Week'
+        if ((Get-Date).AddDays(2).Month -ne (Get-Date).Month) { Click (Named 'Next') 'Next' }
+        Check 'the month shows the task on the day it is due' { $null -ne (Button 'To do: Send the kit order') } { (Buttons) -join ' | ' }
+        Click (Named 'Today') 'Today'
+        Click (Named 'Next') 'Next'
+        Check 'Next: the month after, without today''s training' { $null -eq (Button 'Training, ') } { (Buttons) -join ' | ' }
+        Click (Named 'Today') 'Today'
         function ToDoNames { @(ToDo | ForEach-Object { $_.Current.Name }) }
         Check 'To do lists the task with no date and the flagged mail' { $t = @(ToDoNames); $t -contains 'Book the minibus, to do, For the away game' -and $t -contains "$agenda, flagged mail from Weekly planning" } { (ToDoNames) -join ' | ' }
         Click (ToDo | Where-Object { $_.Current.Name -like "$agenda,*" }) 'the flagged mail in To do'
