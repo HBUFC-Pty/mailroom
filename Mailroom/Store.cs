@@ -443,13 +443,16 @@ public sealed class Store
     public void DemoArrival() =>
         ApplyOne("inbox", DemoMsg($"new{DateTime.UtcNow.Ticks}", "Booking desk", "New booking request", "A booking request for Saturday has come in.", DateTimeOffset.UtcNow, false));
 
-    // A message sent from the demo mailbox, in its Sent Items; the list shows who it went to, as Outlook does.
-    public void DemoSent(Draft d)
+    // A message sent from the demo mailbox, in its Sent Items, or saved in its Drafts; the list shows who it goes to, as Outlook
+    // does. ponytail: a draft keeps who it goes to as far as To parses, and not Cc or Bcc; the demo's drafts need no more
+    public void DemoSent(Draft d, string folder = "sentitems")
     {
-        var id = $"sent{DateTime.UtcNow.Ticks}";
+        var id = $"{folder}{DateTime.UtcNow.Ticks}";
         var preview = string.Join(' ', d.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        ApplyOne("sentitems", DemoMsg(id, "demo@example.com", d.Subject == "" ? "(no subject)" : d.Subject, preview[..Math.Min(preview.Length, 255)], DateTimeOffset.UtcNow, true,
-            Compose.Parse(d.To).Select(a => (a.DisplayName, a.Address))));
+        List<System.Net.Mail.MailAddress> to;
+        try { to = Compose.Parse(d.To); } catch (FormatException) { to = []; }
+        ApplyOne(folder, DemoMsg(id, "demo@example.com", d.Subject == "" ? "(no subject)" : d.Subject, preview[..Math.Min(preview.Length, 255)], DateTimeOffset.UtcNow, true,
+            to.Select(a => (a.DisplayName, a.Address))));
         SaveBody(id, d.Html);
         SaveFiles(id, (d.Files ?? []).Select((f, i) => f with { Id = $"{i + 1}" }));
     }

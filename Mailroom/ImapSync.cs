@@ -200,15 +200,54 @@ public sealed class ImapSync(Store store, string? dir = null)
         return m.BodyParts.ElementAtOrDefault(int.Parse(a.Id)) is MimePart p ? Decode(p) : throw new HttpRequestException("That file is no longer on the message.");
     }
 
-    // The message being answered, forwarded or finished (a draft), and for a forward or a draft its files with their contents.
+    // The message being answered, forwarded or finished (a draft), and for a forward or a draft its files. A message already
+    // shown has its text and file list on this PC: then its headers alone come down, and the files' contents follow (FileAsync),
+    // so a big file does not hold up the window. Otherwise the whole message comes down, files and all.
     public async Task<Original> OriginalAsync(Msg m, bool withFiles)
     {
-        var msg = await With(store.AccountOf(m.Id), c => Get(c, m.Id));
-        var html = store.Body(m.Id) ?? SaveBody(m.Id, msg);
-        var files = withFiles ? FileParts(msg, html).Select(x => x.A with { Data = Decode(x.P) }).ToList() : [];
+        var (html, list) = (store.Body(m.Id), store.Files(m.Id));
+        var shown = html != null && list != null;
+        var msg = shown
+            ? Headers(await With(store.AccountOf(m.Id), async c => await (await Open(c, m.Id)).GetHeadersAsync(new UniqueId(Uid(m.Id))))) // BODY.PEEK
+            : await With(store.AccountOf(m.Id), c => Get(c, m.Id));
+        html ??= SaveBody(m.Id, msg);
+        var files = !withFiles ? [] : shown ? list! : FileParts(msg, html).Select(x => x.A with { Data = Decode(x.P) }).ToList();
         return new(msg.From.ToString(), msg.ReplyTo.ToString(), msg.To.ToString(), msg.Cc.ToString(), msg.Subject ?? "", m.Received, html,
             msg.MessageId is { } id ? $"<{id}>" : null, string.Join(' ', msg.References.Select(r => $"<{r}>")), null, files,
             msg.Bcc.ToString(), msg.InReplyTo is { Length: > 0 } to ? $"<{to}>" : null);
+    }
+
+    // A message of headers alone, read as MimeKit reads a whole one.
+    public static MimeMessage Headers(HeaderList h)
+    {
+        using var s = new MemoryStream();
+        h.WriteTo(s);
+        s.Position = 0;
+        return MimeMessage.Load(s);
+    }
+
+    // A message as it goes out from here: Gmail adds Date and Message-ID itself; a mail server does not, and mail without them looks like spam.
+    static MimeMessage Message(Draft d, Account a, Login login)
+    {
+        var msg = MimeMessage.Load(new MemoryStream(Encoding.UTF8.GetBytes(Compose.Mime(d, new System.Net.Mail.MailAddress(a.Email, login.Name)))));
+        msg.Date = DateTimeOffset.Now;
+        msg.MessageId ??= MimeUtils.GenerateMessageId(a.Email[(a.Email.IndexOf('@') + 1)..]);
+        return msg;
+    }
+
+    // Saves a message in the server's Drafts, marked as a draft, for any mail program on the account to finish. Replacing one
+    // opened from Drafts is the caller's: the old one goes to Deleted Items, as a sent one does.
+    public async Task SaveDraftAsync(Draft d)
+    {
+        var a = store.Accounts().Single(x => x.Id == d.AccountId);
+        var msg = Message(d, a, LoginOf(a));
+        await With(a, async c =>
+        {
+            var drafts = await Special(c, FolderAttributes.Drafts) ?? throw new HttpRequestException("This mailbox has no Drafts folder.");
+            await drafts.AppendAsync(msg, MessageFlags.Seen | MessageFlags.Draft);
+            return 0;
+        });
+        kick.TrySetResult(); // sync now, so it shows in Drafts
     }
 
     // Sends by SMTP, then files a copy in Sent, read, as the server keeps none of what goes out (Sonar reads its Sent folder for replies).
@@ -216,10 +255,7 @@ public sealed class ImapSync(Store store, string? dir = null)
     {
         var a = store.Accounts().Single(x => x.Id == d.AccountId);
         var login = LoginOf(a);
-        var msg = MimeMessage.Load(new MemoryStream(Encoding.UTF8.GetBytes(Compose.Mime(d, new System.Net.Mail.MailAddress(a.Email, login.Name)))));
-        // Gmail adds these itself; a mail server does not, and mail without them looks like spam.
-        msg.Date = DateTimeOffset.Now;
-        msg.MessageId ??= MimeUtils.GenerateMessageId(a.Email[(a.Email.IndexOf('@') + 1)..]);
+        var msg = Message(d, a, login);
         await Guard(async () =>
         {
             using var smtp = new SmtpClient();

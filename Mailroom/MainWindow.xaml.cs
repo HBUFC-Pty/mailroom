@@ -390,7 +390,15 @@ public sealed partial class MainWindow : Window
     }
 
     async Task<byte[]> FileData(Msg m, Attachment a) => a.Data ?? (ImapSync.Owns(store.AccountOf(m.Id)) ? await imap!.FileAsync(m.Id, a)
+        : demo ? await DemoFile(m, a)
         : await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).FileAsync(m.Id, a));
+
+    // The demo's files come down as a server's do, a moment after they are asked for.
+    async Task<byte[]> DemoFile(Msg m, Attachment a)
+    {
+        await Task.Delay(300);
+        return store.Files(m.Id)?.FirstOrDefault(f => f.Id == a.Id)?.Data ?? throw new HttpRequestException("That file is no longer on the message.");
+    }
 
     // Shows the change at once, sends it, then shows what got stored. If it fails, the stored state comes back and the status bar
     // says why; so does the answer, null when it went through.
@@ -464,13 +472,11 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                if (withFiles) StatusText.Text = "Getting the message and its files";
                 o = ImapSync.Owns(account!) ? await imap!.OriginalAsync(m, withFiles)
                     : demo ? new($"{m.Sender} <sender@example.com>", "", draft ? store.SentTo(m.Id) : account!.Email, "", m.Subject, m.Received, store.Body(m.Id) ?? "<p>" + WebUtility.HtmlEncode(m.Preview) + "</p>",
-                        $"<{m.Id}@demo.example.com>", Files: store.Files(m.Id))
+                        $"<{m.Id}@demo.example.com>", Files: store.Files(m.Id)?.Select(f => f with { Data = null }).ToList()) // their data comes after, as from a server
                     : GmailSync.Owns(account!) ? await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).OriginalAsync(m, withFiles)
                     : throw new SignInNeededException("Answering Microsoft 365 mail comes with Microsoft 365 sign-in.");
-                if (withFiles) StatusText.Text = "";
             }
             catch (Exception ex) when (ex is HttpRequestException or SignInNeededException)
             {
@@ -480,14 +486,16 @@ public sealed partial class MainWindow : Window
         }
         var d = Compose.Start(kind, account?.Id ?? 0, account?.Email ?? "", o);
         d = fill?.Invoke(d) ?? d;
+        // A file's contents come from the message it is on, after the window has opened (or here, before sending at once).
+        Func<Attachment, Task<byte[]>> fetch = a => FileData(m!, a);
         if (!send)
         {
-            new ComposeWindow(senders, d, draft ? x => SendDraft(x, m!) : Send, store.People()) { FromDrafts = draft }.Activate();
+            new ComposeWindow(senders, d, draft ? x => SendDraft(x, m!) : Send, x => SaveDraft(x, draft ? m : null), fetch, store.People()) { FromDrafts = draft }.Activate();
             return null;
         }
         if (!senders.Any(s => s.Id == d.AccountId)) return $"Mailroom cannot send from {account?.Email ?? "an account"} yet.";
         if (Compose.Check(d) is { } why) return why;
-        try { await Send(d); return null; }
+        try { await Send(d with { Files = [.. await Task.WhenAll((d.Files ?? []).Select(async f => f with { Data = await fetch(f) }))] }); return null; }
         catch (Exception ex) { return ex is SignInNeededException ? ex.Message : "Not sent: " + ex.Message; } // whatever went wrong, as the compose window says it
     }
 
@@ -507,17 +515,47 @@ public sealed partial class MainWindow : Window
         StatusText.Text = "Sent: " + (d.Subject == "" ? "(no subject)" : d.Subject);
     }
 
-    // A draft that was opened and sent leaves Drafts, as in Outlook: Gmail deletes it (the sent copy is in Sent Items), other
-    // mail moves it to Deleted Items. Should that fail the mail has still gone, so the window closes and the status bar says so.
+    // A draft that was opened and sent leaves Drafts, as in Outlook.
     async Task SendDraft(Draft d, Msg draft)
     {
         await Send(d);
+        await LeaveDrafts(draft, "Sent");
+    }
+
+    // Saves the message in Drafts on its account, for any mail program there to finish, or throws with the reason; the compose
+    // window keeps it until this returns. A draft opened from Drafts is replaced: Gmail updates it in place, other mail moves the
+    // old one to Deleted Items once the new one is saved.
+    async Task SaveDraft(Draft d, Msg? old)
+    {
+        var a = store.Accounts().Single(x => x.Id == d.AccountId);
+        var same = old != null && store.AccountOf(old.Id).Id == a.Id; // From changed to another account: saved new there, the old one leaves
+        if (ImapSync.Owns(a)) await imap!.SaveDraftAsync(d);
+        else if (demo)
+        {
+            await Task.Delay(300);
+            if (demoOffline) throw new HttpRequestException("the demo was started with --demo-offline.");
+            store.DemoSent(d, "drafts");
+        }
+        else
+        {
+            await (gmail ?? throw new SignInNeededException("Google sign-in is not set up on this PC.")).SaveDraftAsync(d, same ? old : null);
+            if (same) old = null; // updated in place
+        }
+        StatusText.Text = "Saved in Drafts: " + (d.Subject == "" ? "(no subject)" : d.Subject);
+        if (old != null) await LeaveDrafts(old, "Saved");
+        Refresh();
+    }
+
+    // A draft sent or saved again leaves Drafts: Gmail deletes it (the sent copy is in Sent Items), other mail moves it to
+    // Deleted Items. Should that fail the mail has still gone or been saved, so the window closes and the status bar says so.
+    async Task LeaveDrafts(Msg draft, string done)
+    {
         try
         {
             if (GmailSync.Owns(store.AccountOf(draft.Id))) { await gmail!.DropDraftAsync(draft); Refresh(); }
-            else if (await Change(draft, to: "deleteditems") is { } why) StatusText.Text = "Sent, but the draft is still in Drafts. " + why;
+            else if (await Change(draft, to: "deleteditems") is { } why) StatusText.Text = $"{done}, but the draft it came from is still in Drafts. " + why;
         }
-        catch (Exception ex) when (ex is HttpRequestException or SignInNeededException) { StatusText.Text = "Sent, but the draft is still in Drafts: " + ex.Message; }
+        catch (Exception ex) when (ex is HttpRequestException or SignInNeededException) { StatusText.Text = $"{done}, but the draft it came from is still in Drafts: " + ex.Message; }
     }
 
     void MoveMenu_Opening(object sender, object e)

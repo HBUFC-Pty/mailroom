@@ -149,6 +149,14 @@ Ok(subject.Split("\r\n ").All(w => w.StartsWith("=?UTF-8?B?") && w.Length <= 75)
     && string.Concat(subject.Split("\r\n ").Select(w => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(w[10..^2])))) == "Ünïcode subject, long enough to need folding into several encoded words", "mime: subject in short encoded words that read back whole");
 Ok(Part("text/plain") == "Hi" && Part("text/html") == "<p>Hi</p>" && mime.EndsWith("--\r\n"), "mime: text and HTML parts");
 Ok(!Compose.Mime(new Draft(1, "a@x.example", "", "", "Evil\r\nBcc: x@y.example", "", ""), new("me@club.example")).Contains("\r\nBcc:"), "mime: a line break in the subject cannot add a header");
+Ok(Compose.Mime(new Draft(1, "Gus Fie", "ana@club.example; b", "", "Half done", "", ""), new("me@club.example")) is var half && half.Contains("\r\nTo: Gus Fie\r\n")
+    && half.Contains("\r\nCc: ana@club.example; b\r\n"), "mime: a draft keeps an address still being typed, as typed");
+
+// A draft from another mail server opens from its headers alone (its text is on this PC): they read as a whole message's do.
+var heads = new MimeKit.HeaderList { { "From", "Me <me@club.example>" }, { "To", "Ana <ana@club.example>, ben@club.example" }, { "Bcc", "boss@club.example" },
+    { "Subject", "Ümlaut draft" }, { "In-Reply-To", "<id1@mail>" }, { "References", "<id0@mail> <id1@mail>" } };
+Ok(ImapSync.Headers(heads) is { Subject: "Ümlaut draft", InReplyTo: "id1@mail" } hm && hm.To.Mailboxes.Select(b => b.Address).SequenceEqual(["ana@club.example", "ben@club.example"])
+    && hm.Bcc.ToString() == "boss@club.example" && hm.References.SequenceEqual(["id0@mail", "id1@mail"]), "imap: a draft's headers alone read as its whole message's");
 
 // Attachments: the text first inside multipart/mixed, then each file; a name in another language survives.
 byte[] pdf = [37, 80, 68, 70, 0, 255, 1, 2];
@@ -202,6 +210,10 @@ demo.ApplyOne("drafts", """{"id":"d1","subject":"Fixtures","from":{"emailAddress
 demo.ApplyOne("drafts", """{"id":"d1","isRead":true}""");
 Ok(demo.Message("d1") is { Who: "To: Ana, ben@club.example", Outgoing: true }, "a draft names its recipients, kept through a change");
 Ok(demo.SentTo("d1") == "Ana <ana@club.example>; ben@club.example" && demo.SentTo("draft-demo1") == "Gus Field <gus@club.example>", "a demo draft opens to whom it was going");
+demo.DemoSent(new Draft(1, "Gus Field <gus@club.example>", "", "", "Kit list", "<p>x</p>", "x", Files: [new("9", "a.txt", "text/plain", 2, [104, 105])]), "drafts");
+demo.DemoSent(new Draft(1, "Gus Fie", "", "", "", "<p>y</p>", "y"), "drafts");
+Ok(demo.Messages("drafts").Single(m => m.Subject == "Kit list") is var savedDraft && savedDraft.Who == "To: Gus Field" && demo.Files(savedDraft.Id)!.Single() is { Data: [104, 105] }
+    && demo.Messages("drafts").Any(m => m.Subject == "(no subject)") && demo.Messages("sentitems").All(m => m.Subject != "Kit list"), "a demo draft saved in Drafts, with its file; one half typed saves too");
 Ok(GmailSync.Names("\"Ana Smith\" <ana@club.example>, ben@club.example") == "Ana Smith, ben@club.example" && GmailSync.Names(null) == "", "gmail To header to names");
 // Spam against Gmail's lists: s1 unchanged, s2 read elsewhere, s3 unread again, s4 gone, s5 new; the rest stays as it is.
 var spamHere = new Dictionary<string, (bool, bool)> { ["g1:SPAM/s1"] = (false, false), ["g1:SPAM/s2"] = (false, false), ["g1:SPAM/s3"] = (true, false), ["g1:SPAM/s4"] = (true, false), ["g1:SPAM/s6"] = (true, false) };

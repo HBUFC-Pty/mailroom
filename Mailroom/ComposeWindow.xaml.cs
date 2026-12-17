@@ -15,8 +15,9 @@ namespace Mailroom;
 
 // One new mail, reply or forward in its own window. The body is an editable page in a WebView2 with its scripts switched
 // off, so nothing in quoted mail can run; Mailroom's own formatting commands go in through ExecuteScriptAsync, which
-// still works with scripts off. A send that fails leaves everything as typed, and closing with unsent changes asks first.
-// Send waits first, with Undo: the window stays, locked, counting down, so the mail can be taken back as it was.
+// still works with scripts off. A send that fails leaves everything as typed, and closing with unsent changes asks whether
+// to save them in Drafts. Send waits first, with Undo: the window stays, locked, counting down, so the mail can be taken
+// back as it was. Files from a message (a forward or a draft) come down while the window is open, ready by Send or Save.
 public sealed partial class ComposeWindow : Window
 {
     // Seconds a sent mail waits. ponytail: --demo waits 8, time enough for the click test to press Undo on GitHub's slow
@@ -31,22 +32,28 @@ public sealed partial class ComposeWindow : Window
         + $"<style>{Css}</style><body contenteditable=\"true\" spellcheck=\"true\">{html}</body>";
 
     readonly Draft start;
-    readonly Func<Draft, Task> send;
+    readonly Func<Draft, Task> send, save;
+    readonly Func<Attachment, Task<byte[]>> fetch;
     readonly IReadOnlyList<Person> people;
     readonly List<Attachment> files;
+    readonly Dictionary<Attachment, Task<byte[]>> loads = []; // files without their data yet, coming down
     string startHtml = "";
-    bool done; // sent or discarded: close without asking
+    bool done; // sent, saved or discarded: close without asking
     bool locked; // from Send until it goes or comes back: what is sent is what was there at Send
     TaskCompletionSource<bool>? waiting; // a sent mail's wait: true sends it now, false is Undo
-    public bool FromDrafts { get; set; } // a draft opened from Drafts: closing leaves it there as it was
+    public bool FromDrafts { get; set; } // a draft opened from Drafts: saving replaces it, discarding leaves it as it was
 
+    // send and save take the message or throw with the reason; fetch gets a file's data from the message it is on.
     // people: who mail goes to, ranked (Store.People), suggested in To, Cc and Bcc.
-    public ComposeWindow(IReadOnlyList<Account> senders, Draft start, Func<Draft, Task> send, IReadOnlyList<Person> people)
+    public ComposeWindow(IReadOnlyList<Account> senders, Draft start, Func<Draft, Task> send, Func<Draft, Task> save, Func<Attachment, Task<byte[]>> fetch, IReadOnlyList<Person> people)
     {
         this.start = start;
         this.send = send;
+        this.save = save;
+        this.fetch = fetch;
         this.people = people;
         files = [.. start.Files ?? []];
+        foreach (var f in files.Where(f => f.Data == null)) Load(f);
         InitializeComponent();
         foreach (var b in new[] { ToBox, CcBox, BccBox })
         {
@@ -255,17 +262,12 @@ public sealed partial class ComposeWindow : Window
         catch (FormatException) { StatusText.Text = "Check the addresses: each one looks like name@example.com, with ; between them."; return; }
         if (count == 0) { StatusText.Text = "Add who it goes to in To."; ToBox.Focus(FocusState.Programmatic); return; }
         if (files.Sum(f => f.Size) > Files.MaxSend) { StatusText.Text = $"The files come to {Files.Size(files.Sum(f => f.Size))}; Mailroom sends up to {Files.Size(Files.MaxSend)}. Remove some, then Send."; return; }
-        if (SubjectBox.Text.Trim() == "" && !await Ask("Send without a subject?", "This message has no subject.", "Send")) return;
+        if (SubjectBox.Text.Trim() == "" && await Ask("Send without a subject?", "This message has no subject.", "Send") != ContentDialogResult.Primary) return;
         Lock(true);
         try
         {
-            var html = await Html();
-            var text = JsonSerializer.Deserialize<string>(await Js("document.body.innerText")) ?? "";
-            var mail = start with
-            {
-                AccountId = from.Id, To = ToBox.Text, Cc = CcBox.Text, Bcc = BccBox.Text, Subject = SubjectBox.Text.Trim(), Text = text, Files = [.. files],
-                Html = Compose.Page(html),
-            };
+            var mail = await Mail(from);
+            var ready = Ready(); // files still coming down get the wait to finish
             waiting = new();
             UndoButton.Visibility = Visibility.Visible;
             UndoButton.Focus(FocusState.Programmatic);
@@ -284,7 +286,7 @@ public sealed partial class ComposeWindow : Window
                 return;
             }
             StatusText.Text = "Sending";
-            await send(mail);
+            await send(mail with { Files = await ready });
             done = true;
             Close();
         }
@@ -298,6 +300,19 @@ public sealed partial class ComposeWindow : Window
 
     void Undo_Click(object sender, RoutedEventArgs e) => waiting?.TrySetResult(false);
 
+    // The message as the window has it now; files may still be without their data (Ready).
+    async Task<Draft> Mail(Account from) => start with
+    {
+        AccountId = from.Id, To = ToBox.Text, Cc = CcBox.Text, Bcc = BccBox.Text, Subject = SubjectBox.Text.Trim(), Files = [.. files],
+        Text = JsonSerializer.Deserialize<string>(await Js("document.body.innerText")) ?? "", Html = Compose.Page(await Html()),
+    };
+
+    // A file's data, coming down since the window opened; one that failed is asked for again.
+    Task<byte[]> Load(Attachment a) => loads.TryGetValue(a, out var t) && !t.IsFaulted && !t.IsCanceled ? t : loads[a] = fetch(a);
+
+    // The files with their data, once those still coming down are here.
+    async Task<List<Attachment>> Ready() => [.. await Task.WhenAll(files.ToList().Select(async f => f.Data != null ? f : f with { Data = await Load(f) }))];
+
     // Nothing in the window changes from Send until the mail goes or comes back (Undo, or a send that failed).
     void Lock(bool on)
     {
@@ -306,31 +321,62 @@ public sealed partial class ComposeWindow : Window
         if (Body.CoreWebView2 != null) _ = Js($"document.body.contentEditable='{(on ? "false" : "true")}'");
     }
 
-    async void Discard_Click(object sender, RoutedEventArgs e) => await TryClose();
+    async void Discard_Click(object sender, RoutedEventArgs e) => await TryClose(discard: true);
 
-    // ponytail: nothing is saved to Drafts yet, so closing with changes asks before they are lost; save there when that is built
-    async Task TryClose()
+    // Closing with changes asks first. Discard asks only to let them go (a draft from Drafts stays as it was); closing the
+    // window offers to save them in Drafts, as Outlook does.
+    async Task TryClose(bool discard = false)
     {
+        if (locked) return; // sending or saving: it closes itself once that is done
         var changed = ToBox.Text != start.To || CcBox.Text != start.Cc || BccBox.Text != start.Bcc || SubjectBox.Text != start.Subject
             || !files.SequenceEqual(start.Files ?? []) || await Html() != startHtml;
-        if (changed && !(FromDrafts ? await Ask("Discard your changes?", "The draft stays in Drafts as it was. Mailroom does not save changes to drafts yet.", "Discard changes")
-            : await Ask("Discard this message?", "It has not been sent, and Mailroom does not keep drafts yet.", "Discard"))) return;
+        if (changed)
+        {
+            var answer = discard
+                ? (FromDrafts ? await Ask("Discard your changes?", "The draft stays in Drafts as it was.", "Discard changes")
+                    : await Ask("Discard this message?", "It has not been sent or saved.", "Discard"))
+                : FromDrafts ? await Ask("Save your changes to this draft?", "Save puts this version in Drafts in place of the one you opened.", "Save", "Discard changes")
+                : await Ask("Save this message in Drafts?", "You can finish and send it later, from here or from any other mail app on this account.", "Save", "Discard");
+            if (answer == ContentDialogResult.None) return;
+            if (answer == ContentDialogResult.Primary && !discard && !await Save()) return;
+        }
         done = true;
         Close();
     }
 
+    // Saves the message in Drafts; false, with the reason shown, if it could not be.
+    async Task<bool> Save()
+    {
+        if (FromBox.SelectedItem is not Account from) { StatusText.Text = "Add a Gmail or other mail (IMAP) account to save drafts."; return false; }
+        Lock(true);
+        StatusText.Text = "Saving in Drafts";
+        try
+        {
+            await save(await Mail(from) with { Files = await Ready() });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex is SignInNeededException ? ex.Message : "Not saved: " + ex.Message + " Your message is still here.";
+            Lock(false);
+            return false;
+        }
+    }
+
     bool asking; // one question at a time: a second dialog would throw
 
-    async Task<bool> Ask(string title, string text, string yes)
+    // A question with up to two answers besides Keep writing (ContentDialogResult.None).
+    async Task<ContentDialogResult> Ask(string title, string text, string yes, string? no = null)
     {
-        if (asking) return false;
+        if (asking) return ContentDialogResult.None;
         asking = true;
         try
         {
             return await new ContentDialog
             {
-                XamlRoot = Root.XamlRoot, Title = title, Content = text, PrimaryButtonText = yes, CloseButtonText = "Keep writing", DefaultButton = ContentDialogButton.Close,
-            }.ShowAsync() == ContentDialogResult.Primary;
+                XamlRoot = Root.XamlRoot, Title = title, Content = text, PrimaryButtonText = yes, SecondaryButtonText = no ?? "", CloseButtonText = "Keep writing",
+                DefaultButton = no == null ? ContentDialogButton.Close : ContentDialogButton.Primary,
+            }.ShowAsync();
         }
         finally { asking = false; }
     }
