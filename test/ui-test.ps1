@@ -146,16 +146,27 @@ function HiddenRow {
 function OpenFolder { (Named 'Folders').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() | ForEach-Object { $_.Current.Name } }
 function Count($folder) { if ((Folder $folder).Current.Name -match ', (\d+) unread$') { [int]$Matches[1] } else { 0 } }
 # An open menu sits in the window's tree or in a popup window of the same process.
+# A menu slides open: on a slow runner its items are found while still moving, and a click where one was lands beside it
+# (seen 17 Dec: Move, then Archive, missed). So this waits, up to 5 s, for the item to be there and hold still.
 function MenuItem($name) {
     $c = New-Object System.Windows.Automation.AndCondition(
         (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
         (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)))
-    $item = $win.FindFirst($Scope::Descendants, $c)
-    if ($item) { return $item }
-    foreach ($w in $A::RootElement.FindAll($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)))) {
-        $item = $w.FindFirst($Scope::Descendants, $c); if ($item) { return $item }
+    function Find {
+        $item = $win.FindFirst($Scope::Descendants, $c)
+        if ($item) { return $item }
+        foreach ($w in $A::RootElement.FindAll($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)))) {
+            $item = $w.FindFirst($Scope::Descendants, $c); if ($item) { return $item }
+        }
+        $null
     }
-    $null
+    $last = $null
+    for ($i = 0; $i -lt 33; $i++) {
+        $item = Find
+        if ($item) { $r = $item.Current.BoundingRectangle; if (-not $r.IsEmpty -and $r -eq $last) { return $item }; $last = $r }
+        Start-Sleep -Milliseconds 150
+    }
+    $item
 }
 
 # Input only reaches the test window: it must be in front, and the point clicked must belong to it.
