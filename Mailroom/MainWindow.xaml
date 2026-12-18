@@ -227,6 +227,11 @@
                                     <Button Style="{StaticResource Tool}" Padding="8,0" Click="Reply_Click" AutomationProperties.Name="Reply">
                                         <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE8CA;" FontSize="14" /><TextBlock Text="Reply" FontSize="12" /></StackPanel>
                                     </Button>
+                                    <!-- A reply written by Claude in your own voice, the one your Sonar AI writes in, opened to check and send (Voice.cs). -->
+                                    <Button x:Name="DraftButton" Style="{StaticResource Tool}" Padding="8,0" Click="DraftReply_Click" AutomationProperties.Name="Draft reply"
+                                            ToolTipService.ToolTip="Draft a reply in your voice, from your Sonar AI">
+                                        <StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE945;" FontSize="14" /><TextBlock Text="Draft reply" FontSize="12" /></StackPanel>
+                                    </Button>
                                     <Button Style="{StaticResource Tool}" Padding="8,0" Click="ReplyAll_Click" AutomationProperties.Name="Reply all">
                                         <TextBlock Text="Reply all" FontSize="12" />
                                     </Button>

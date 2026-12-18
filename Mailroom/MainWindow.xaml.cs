@@ -443,6 +443,67 @@ public sealed partial class MainWindow : Window
 
     void ReplyAll_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.ReplyAll);
 
+    Voice? voice;
+
+    // A reply drafted in your own voice (Voice.cs), opened in the reply window to check and send. The first time, it asks for
+    // the Sonar connector's address and signs in to it in the browser. The demo writes a set reply, and asks nothing.
+    async void DraftReply_Click(object sender, RoutedEventArgs e)
+    {
+        if (Picked is not Msg m) return;
+        DraftButton.IsEnabled = false;
+        try
+        {
+            var me = store.AccountOf(m.Id).Email;
+            var said = Connector.Text(store.Body(m.Id) ?? WebUtility.HtmlEncode(m.Preview));
+            string text;
+            if (demo)
+            {
+                StatusText.Text = "Writing a reply in your voice";
+                await Task.Delay(500);
+                text = $"Hi {m.Sender.Split(' ')[0]},\n\nThanks for your email about {m.Subject}. [Your answer here]\n\nBest wishes";
+            }
+            else
+            {
+                voice ??= new Voice();
+                if (Voice.Connector == null && !await AskConnector()) { StatusText.Text = ""; return; }
+                if (!voice.SignedIn)
+                {
+                    StatusText.Text = "Sign in to Sonar in your browser with a connect code from Sonar: My account, Your AI assistant";
+                    await voice.SignInAsync(cts.Token);
+                }
+                StatusText.Text = "Writing a reply in your voice";
+                text = await Voice.DraftAsync(await voice.GuideAsync(cts.Token), me, m.Sender, m.Subject, said, cts.Token);
+            }
+            if (await Write(Compose.Kind.Reply, m, fill: d => d with { Html = Connector.Html(text) + d.Html }) is null) StatusText.Text = "Drafted: check it, then Send";
+        }
+        catch (SignInNeededException ex) { StatusText.Text = ex.Message; }
+        catch (OperationCanceledException) { StatusText.Text = "Sonar sign-in timed out: press Draft reply to try again"; }
+        catch (Exception ex) { StatusText.Text = "Could not draft a reply: " + ex.Message; GmailSync.Log("draft reply: " + ex); } // offline, Sonar, or Claude not set up
+        finally { DraftButton.IsEnabled = true; }
+    }
+
+    // The Sonar connector's address, asked once: the one added to Claude as a connector, ending in /mcp.
+    async Task<bool> AskConnector()
+    {
+        var box = new TextBox { Header = "Sonar connector address", PlaceholderText = "https://.../mcp" };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "Draft replies in your voice", PrimaryButtonText = "Next", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel
+            {
+                Spacing = 12, Width = 380,
+                Children =
+                {
+                    new TextBlock { TextWrapping = TextWrapping.Wrap, Text = "Mailroom reads how your Sonar AI writes from the Sonar connector, the one you add to Claude. Give its address, then sign in with a connect code from Sonar (My account, Your AI assistant)." },
+                    box,
+                },
+            },
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || !Uri.TryCreate(box.Text.Trim(), UriKind.Absolute, out var u) || u.Scheme != "https") return false;
+        Voice.Connector = u.ToString();
+        return true;
+    }
+
     void Forward_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Forward);
 
     void Edit_Click(object sender, RoutedEventArgs e) => _ = Write(Compose.Kind.Draft);
