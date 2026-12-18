@@ -59,6 +59,8 @@ public sealed class ImapSync(Store store, string? dir = null)
         kick.TrySetResult();
     }
 
+    public void SyncNow() => kick.TrySetResult(); // a pass now, or straight after the one under way
+
     // ponytail: polls every 15 s like Microsoft 365; the IMAP IDLE doorbell (build step 2) brings new mail in about 1 s
     public async Task RunAsync(CancellationToken ct)
     {

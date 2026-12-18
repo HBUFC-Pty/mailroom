@@ -224,6 +224,16 @@ public sealed partial class MainWindow : Window
         _ = imap.RunAsync(cts.Token);
     }
 
+    // The status bar's Sync now: every account syncs at once, rather than at its next 5 or 15 s pass. A pass reads every
+    // folder, so the one open (Inbox, Spam or any other) is brought up to date with the rest.
+    void SyncNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (demo) { Refresh(); return; }
+        gmail?.SyncNow(); imap?.SyncNow(); sync?.SyncNow();
+        upToDate = null;
+        StatusText.Text = "Syncing now";
+    }
+
     // A sync's news in the status bar. "Up to date at 21:18:07" also says how long ago, counted up each second (Ticker)
     // until other news takes its place.
     void SyncStatus(string s)
