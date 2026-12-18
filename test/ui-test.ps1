@@ -188,6 +188,10 @@ function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick, [swit
     $p.X = [int]($r.X + [Math]::Min($r.Width / 2, 120)); $p.Y = [int]($r.Y + $r.Height / 2)
     Front
     if ([Input]::GetAncestor([Input]::WindowFromPoint($p), 3) -ne $hwnd) { throw "Another window covers '$what' in the test window, so it was not clicked." }
+    # After a click in the folder pane the next click is often on a row of the list it loads, so that pause stays 0.9 s.
+    # Elsewhere 0.5 s: what comes next waits for its own result (Check, Steady, Compose, Shut, MenuItem, Dialog).
+    $folders = if ($hwnd -eq $mainHwnd) { Named 'Folders' }
+    $pause = if ($Quick) { 150 } elseif ($folders -and $folders.Current.BoundingRectangle.Contains($r)) { 900 } else { 500 }
     if ($Watch) {
         $wr = New-Object Frames+R; [Frames]::GetWindowRect($hwnd, [ref]$wr) | Out-Null
         function Area($b, $top) { New-Object System.Drawing.Rectangle ([int]($b.X - $wr.L)), ([int]($top - $wr.T)), ([int]$b.Width), ([int]($b.Bottom - $top - 4)) }
@@ -197,12 +201,12 @@ function Click($el, $what, [switch]$Watch, [switch]$Right, [switch]$Quick, [swit
     $down, $up = if ($Right) { 8, 16 } else { 2, 4 }
     [Input]::mouse_event($down, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 70; [Input]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero)
     if ($Double) { Start-Sleep -Milliseconds 50; [Input]::mouse_event($down, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 70; [Input]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero) }
-    if ($Watch) { $script:moved = [Frames]::Changes($hwnd, $areas, 1500, $FramesTo) } else { Start-Sleep -Milliseconds $(if ($Quick) { 150 } else { 900 }) }
+    if ($Watch) { $script:moved = [Frames]::Changes($hwnd, $areas, 1500, $FramesTo) } else { Start-Sleep -Milliseconds $pause }
 }
 function Key($vk) {
     Front
     [Input]::keybd_event($vk, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 40; [Input]::keybd_event($vk, 0, 2, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 900
+    Start-Sleep -Milliseconds 500
 }
 Add-Type -AssemblyName System.Windows.Forms
 function Typed($text) { Front; [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 400 }
@@ -369,11 +373,17 @@ $tests = [ordered]@{
         Check 'Archive folder holds the archived and moved mail' { $null -ne (Row $pitch) -and $null -ne (Row $news) } { (Order) -join ' | ' }
         function ListTitle { $win.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'ListTitle'))).Current.Name }
         Check 'the list is titled with the folder name alone' { (ListTitle) -eq 'Archive' } { ListTitle }
+        # The status bar is left out of a FindFirst search (UI Automation and WinUI), but walking the tree reaches it.
+        function Walked($name, $e = $win) { $tw = [System.Windows.Automation.TreeWalker]::RawViewWalker; for ($c = $tw.GetFirstChild($e); $c; $c = $tw.GetNextSibling($c)) { if ($c.Current.Name -eq $name) { return $c }; $f = Walked $name $c; if ($f) { return $f } }; $null }
+        Click (Walked 'Sync now') 'Sync now'
+        Check 'Sync now keeps the folder and its mail' { (OpenFolder) -like 'Archive*' -and $null -ne (Row $news) } { "open: $(OpenFolder)" }
 
         # Unsubscribing: the newsletter's list is left by email, which the demo files in Sent Items (checked there below).
         Click (Row $pitch) $pitch
+        Start-Sleep -Milliseconds 400  # read once, so the pane must have switched from the mail open before
         Check 'mail from no list offers no Unsubscribe' ($null -eq (Named 'Unsubscribe from this list')) ''
         Click (Row $news) $news
+        Check 'mail from a list offers Unsubscribe' { $null -ne (Named 'Unsubscribe from this list') } ''
         Click (Named 'Unsubscribe from this list') 'Unsubscribe'
         Check 'Unsubscribe says what it will do first' (Says 'Mailroom sends an email to unsubscribe@example.com') ((Texts | Where-Object { $_ -like 'Mailroom*' }) -join ' | ')
         Click (Named 'Unsubscribe') 'the box: Unsubscribe'

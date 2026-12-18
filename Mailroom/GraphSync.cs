@@ -44,6 +44,8 @@ public sealed class GraphSync
         kick.TrySetResult();
     }
 
+    public void SyncNow() => kick.TrySetResult(); // a pass now, or straight after the one under way
+
     // ponytail: 15 s poll of every folder; phase 2 adds the IMAP IDLE doorbell so new mail lands in about 1 s
     public async Task RunAsync(CancellationToken ct)
     {

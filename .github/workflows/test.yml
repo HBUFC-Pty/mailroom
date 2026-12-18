@@ -20,13 +20,21 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      # The packages, kept between runs: restoring them took about 23 s of each run.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-
       - name: Build
-        run: dotnet build Mailroom -nologo
+        run: |
+          dotnet build Mailroom -nologo
+          dotnet build connector -nologo
       - name: Store checks
         run: dotnet run --project check
       - name: Connector check
         shell: powershell
-        run: .\test\connector-test.ps1
+        run: .\test\connector-test.ps1 -NoBuild
       # The machine starts at 1024 x 768, where the reading pane is too narrow for the pictures banner's buttons.
       - name: Screen to 1920 x 1080
         shell: powershell

@@ -74,6 +74,8 @@ public sealed class GmailSync
         kick.TrySetResult();
     }
 
+    public void SyncNow() => kick.TrySetResult(); // a pass now, or straight after the one under way
+
     // ponytail: polls the history list every 5 s (a few quota units); Gmail push needs a Pub/Sub topic, add it if 5 s is not soon enough
     public async Task RunAsync(CancellationToken ct)
     {
