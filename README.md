@@ -122,6 +122,16 @@ For the Claude desktop app's chats, add it in Settings, Developer, Edit Config (
 
 Mail is written by other people, so the connector tells Claude to treat what mail says as information and to ask you before acting on a request found in it. To try it on the sample mailbox, start `Mailroom.exe --demo` and give the connector `--demo`; files it saves then go to a temporary folder. `check` covers every tool without the window, and `test/connector-test.ps1` checks the connector itself against the demo, started before Mailroom and after it.
 
+## Draft reply
+
+**Draft reply**, next to Reply, opens a reply already written in your own voice: the one your AI writes in on Sonar. Read it, change what you like, and press Send; nothing goes by itself. Anything Claude could not know it leaves in [square brackets] for you to fill in.
+
+How it works: Mailroom asks the Sonar connector (the one you add to Claude) for its style guide, `get_style_guide`: Sonar's rules, your AI Agent instructions, and replies you rated or edited. Claude (`claude-opus-5-5`, through Anthropic's C# SDK) then writes the email from that guide and the message you are answering. The guide is kept for 10 minutes, so a change in Sonar shows soon. The text of the message you answer goes to Anthropic for this.
+
+The first time, Mailroom asks for the connector's address (it ends in `/mcp`), then opens Sonar's sign-in page in your browser, where you enter a connect code from Sonar (My account, Your AI assistant). After that it stays signed in, the sign-in encrypted for your Windows user, until Sonar ends it (30 days unused, or a new code). Claude needs a sign-in on this PC too: run `ant auth login`, or set `ANTHROPIC_API_KEY` for your Windows user, then restart Mailroom.
+
+In the demo, Draft reply writes a set reply and signs in to nothing.
+
 ## Where things live
 
 | | |
@@ -139,6 +149,8 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `Mailroom/Unsubscribe.cs` | Leaving a mailing list: the ways its List-Unsubscribe headers offer, best first, and the one-click request. |
 | `Mailroom/MailLook.cs` | How a mail shows in the dark reading pane: in its own dark design when it has one (most big senders do), otherwise inverted. On white, always its light design. |
 | `Mailroom/Connector.cs` | The connector for Claude: MCP on a named pipe, its tools, and mail as plain text. |
+| `Mailroom/Voice.cs` | Draft reply: signing in to the Sonar connector, its style guide, and Claude writing the reply. |
+| `Mailroom/Loopback.cs` | Signing in in your browser and back to this PC (OAuth with PKCE), for Google and the Sonar connector. |
 | `connector/` | `mailroom-connector.exe`, which Claude starts: it passes messages between Claude and the pipe, and answers for Mailroom while it is closed. |
 | `Mailroom/Assets/Mailroom.ico` | App icon: the mockup's envelope on the background's night-sky colours. |
 | `Mailroom/Taskbar.cs`, `Mailroom/Assets/Badge*.ico` | The taskbar badge: how many messages came in while Mailroom was not in front (1 to 9, then 9+), cleared when you switch to it. The same count is in the window title. Also the notification area icon and its menu. |
@@ -149,7 +161,7 @@ Mail is written by other people, so the connector tells Claude to treat what mai
 | `test/connector-test.ps1` | Starts the connector before the demo Mailroom and after it, and checks what Claude gets. No mouse or keyboard. |
 | `install.ps1` | Builds the app while the old one keeps running, quits it for a few seconds to copy the new one into `%LOCALAPPDATA%\Programs\Mailroom`, adds the connector there, and makes the desktop and Startup shortcuts. |
 
-Data is in `%LOCALAPPDATA%\Mailroom`: `mail.db` (your mail), `demo.db`, `msal.cache` and `google.tokens` (sign-in tokens, encrypted for your Windows user), `imap.logins` (other mail passwords, encrypted the same way), `google-client.json` (Google sign-in client, see below), `WebView2`, and `Opened` (files you opened from mail, cleared when Mailroom starts).
+Data is in `%LOCALAPPDATA%\Mailroom`: `mail.db` (your mail), `demo.db`, `msal.cache` and `google.tokens` (sign-in tokens, encrypted for your Windows user), `imap.logins` (other mail passwords, encrypted the same way), `sonar.tokens` (the Sonar connector sign-in, the same way), `sonar.json` (the connector's address), `google-client.json` (Google sign-in client, see below), `WebView2`, and `Opened` (files you opened from mail, cleared when Mailroom starts).
 
 Files on mail are listed on this PC; their contents are downloaded from Gmail or the mail server each time you open or save one. Opening one writes it to `Opened` and hands it to its usual app. A file that can run a program (.exe, .js, .bat, .lnk and the like) is only ever saved, never opened. Every file Mailroom writes is marked as from the internet, as a browser download is, so Office opens it in Protected View and Windows warns before running it. Gmail sends up to 25 MB of files.
 

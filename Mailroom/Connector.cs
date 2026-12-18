@@ -272,7 +272,7 @@ public sealed class Connector(Store store, string downloads, Connector.Host host
     }
 
     // Claude's plain text as the compose window writes lines: a div each, an empty one for a blank line.
-    static string Html(string text) =>
+    public static string Html(string text) =>
         string.Concat(text.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim() == "" ? "<div><br></div>" : "<div>" + WebUtility.HtmlEncode(l.TrimEnd()) + "</div>"));
 
     // A mail's HTML as plain text: paragraphs apart, list items with a dash, links with their address.

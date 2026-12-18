@@ -17,6 +17,9 @@
     <Compile Include="..\Mailroom\Unsubscribe.cs" />
     <Compile Include="..\Mailroom\Calendar.cs" />
     <Compile Include="..\Mailroom\MailLook.cs" />
+    <Compile Include="..\Mailroom\Loopback.cs" />
+    <Compile Include="..\Mailroom\Voice.cs" />
+    <PackageReference Include="Anthropic" Version="13.22.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageReference Include="MailKit" Version="5.1.0" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />

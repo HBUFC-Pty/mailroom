@@ -1,9 +1,6 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Mail;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Identity.Client.Extensions.Msal;
@@ -53,51 +50,28 @@ public sealed class GmailSync
 
     public static bool Owns(Account a) => a.HomeId.StartsWith("google:");
 
-    // Sign-in in the default browser; Google hands the code back to a one-shot listener on a loopback port (PKCE).
+    // Sign-in in the default browser; Google hands the code back to this PC (Loopback).
     public async Task AddAccountAsync(CancellationToken ct)
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        try
+        var (code, redirect, verifier) = await Loopback.CodeAsync("Google", (redirect, challenge, state) => "https://accounts.google.com/o/oauth2/v2/auth?" + Form(new()
         {
-            var redirect = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
-            var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
-            var state = Base64Url(RandomNumberGenerator.GetBytes(16));
-            var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
-            Process.Start(new ProcessStartInfo("https://accounts.google.com/o/oauth2/v2/auth?" + Form(new()
-            {
-                ["client_id"] = clientId, ["redirect_uri"] = redirect, ["response_type"] = "code", ["scope"] = Scope,
-                ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", ["access_type"] = "offline", ["prompt"] = "consent", ["state"] = state,
-                ["include_granted_scopes"] = "true",
-            })) { UseShellExecute = true });
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            using var client = await listener.AcceptTcpClientAsync(timeout.Token);
-            var stream = client.GetStream();
-            var line = new StreamReader(stream).ReadLine() ?? ""; // GET /?state=..&code=.. HTTP/1.1
-            var q = System.Web.HttpUtility.ParseQueryString(new Uri(new Uri(redirect), line.Split(' ')[1]).Query);
-            var ok = q["state"] == state && q["code"] != null;
-            var page = ok ? "Signed in. You can close this tab and go back to Mailroom." : "Sign-in did not finish. Go back to Mailroom and try again.";
-            var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{page}");
-            await stream.WriteAsync(bytes, ct);
-            if (!ok) throw new SignInNeededException("Google sign-in was cancelled or failed: " + (q["error"] ?? "no code"));
-
-            using var t = await TokenRequest(new()
-            {
-                ["code"] = q["code"]!, ["code_verifier"] = verifier, ["redirect_uri"] = redirect, ["grant_type"] = "authorization_code",
-            });
-            var refresh = t.RootElement.GetProperty("refresh_token").GetString()!;
-            var at = t.RootElement.GetProperty("access_token").GetString()!;
-            using var profile = await CallAsync(at, "profile", ct);
-            var email = profile.RootElement.GetProperty("emailAddress").GetString()!;
-            SaveRefresh(email, refresh);
-            access[email] = (at, DateTime.UtcNow.AddSeconds(t.RootElement.GetProperty("expires_in").GetInt32() - 60), Granted(t.RootElement));
-            store.AddAccount(email, "google:" + email);
-            calendarDue.Clear(); // signed in again for the calendar: read it on this pass
-            kick.TrySetResult();
-        }
-        finally { listener.Stop(); }
+            ["client_id"] = clientId, ["redirect_uri"] = redirect, ["response_type"] = "code", ["scope"] = Scope,
+            ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", ["access_type"] = "offline", ["prompt"] = "consent", ["state"] = state,
+            ["include_granted_scopes"] = "true",
+        }), ct);
+        using var t = await TokenRequest(new()
+        {
+            ["code"] = code, ["code_verifier"] = verifier, ["redirect_uri"] = redirect, ["grant_type"] = "authorization_code",
+        });
+        var refresh = t.RootElement.GetProperty("refresh_token").GetString()!;
+        var at = t.RootElement.GetProperty("access_token").GetString()!;
+        using var profile = await CallAsync(at, "profile", ct);
+        var email = profile.RootElement.GetProperty("emailAddress").GetString()!;
+        SaveRefresh(email, refresh);
+        access[email] = (at, DateTime.UtcNow.AddSeconds(t.RootElement.GetProperty("expires_in").GetInt32() - 60), Granted(t.RootElement));
+        store.AddAccount(email, "google:" + email);
+        calendarDue.Clear(); // signed in again for the calendar: read it on this pass
+        kick.TrySetResult();
     }
 
     // ponytail: polls the history list every 5 s (a few quota units); Gmail push needs a Pub/Sub topic, add it if 5 s is not soon enough
@@ -589,7 +563,7 @@ public sealed class GmailSync
 
     internal static void Log(string line) => File.AppendAllText(Path.Combine(Paths.Data, "sync.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
 
-    static string Form(Dictionary<string, string> f) => string.Join('&', f.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value)));
-    static string Base64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    static string Form(Dictionary<string, string> f) => Loopback.Form(f);
+    static string Base64Url(byte[] b) => Loopback.Base64Url(b);
     static string Unpad(string s) { s = s.Replace('-', '+').Replace('_', '/'); return s.PadRight(s.Length + (4 - s.Length % 4) % 4, '='); }
 }

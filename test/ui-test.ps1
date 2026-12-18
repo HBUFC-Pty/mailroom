@@ -413,6 +413,13 @@ $tests = [ordered]@{
         Click (Named 'Discard message') 'Discard'
         Check 'an untouched forward closes without asking' (Shut) ''
         Main
+        # Draft reply: the demo writes a set reply, no Sonar or Claude; it opens to check, nothing is sent.
+        Click (Named 'Draft reply') 'Draft reply'
+        Check 'Draft reply opens a reply with RE: and the sender' ((Compose "RE: $pitch") -and (Value 'To') -eq 'Groundskeeper <sender@example.com>') { "To: $(Value 'To')" }
+        Click (Named 'Discard message') 'Discard'
+        if (-not (Shut)) { Click (Named 'Discard') 'Discard, in the question' }
+        Check 'the drafted reply closes on Discard, unsent' (Shut) ''
+        Main
 
         # A draft: double-click or Edit opens it as it was saved; sent, it leaves Drafts and is in Sent Items.
         $draft = 'Minibus for the away game'

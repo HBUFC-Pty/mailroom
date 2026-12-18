@@ -343,6 +343,13 @@ Ok(Connector.Text("<p>One &amp; two</p><p>Three<br>four</p><ul><li>a</li><li>b</
     && Connector.Text("<pre style=\"white-space:pre-wrap\">line 1\n\n\n\nline  2 &lt;ok&gt;</pre>") == "line 1\n\nline 2 <ok>"
     && Connector.Text("<style>p{color:red}</style><p>Hi</p>") == "Hi", "connector: mail as text, lists, links and plain text kept readable");
 
+// Draft reply: the voice goes in the system prompt, the email in the user turn, its sender and subject escaped so they cannot
+// break out of the tag; the draft's lines go in above the quote as the compose window writes them.
+var (vs, vu) = Voice.Prompt("{\"hard_rule\":\"Warm and short.\"}", "me@club.example", "Ana \"A\" <ana@club.example>", "Kit <order>", "When can we collect?");
+Ok(vs.Contains("me@club.example") && vs.Contains("<style_guide>\n{\"hard_rule\":\"Warm and short.\"}\n</style_guide>") && !vs.Contains("When can we")
+    && vu.Contains("from=\"Ana &quot;A&quot; &lt;ana@club.example&gt;\" subject=\"Kit &lt;order&gt;\"") && vu.Contains("\nWhen can we collect?\n</email>")
+    && Connector.Html("Hi Ana,\n\nSaturday.") == "<div>Hi Ana,</div><div><br></div><div>Saturday.</div>", "draft reply: voice in the system prompt, the email quoted as data");
+
 // Dark reading pane: mail with its own dark design shows in it, with its colour-scheme rules settled for the look; other mail is inverted.
 const string designed = "<style>.top{background:#fff}@media (prefers-color-scheme: dark){.top{background:#292929}}@media screen and (prefers-color-scheme:light){.x{color:#000}}</style><div class=top>Hi</div>";
 Ok(MailLook.Class(designed, light: false) == "own" && MailLook.Fit(designed, light: false).Contains("@media (min-width:0px){.top{background:#292929}}")
