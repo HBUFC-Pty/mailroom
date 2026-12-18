@@ -135,7 +135,14 @@ public sealed class Voice
     }
 
     // What Claude is told: who it writes for and the voice (system), then the email to answer (user), quoted as data.
-    public static (string System, string User) Prompt(string guide, string me, string from, string subject, string said) => (
+    // Lines end in \n whatever this file was checked out with (CRLF on Windows).
+    public static (string System, string User) Prompt(string guide, string me, string from, string subject, string said)
+    {
+        var (s, u) = RawPrompt(guide, me, from, subject, said);
+        return (s.ReplaceLineEndings("\n"), u.ReplaceLineEndings("\n"));
+    }
+
+    static (string System, string User) RawPrompt(string guide, string me, string from, string subject, string said) => (
         $"""
         You draft email replies for {me}, who reads your draft, changes it as they like and sends it themselves. Write in their voice: the one their WhatsApp AI in Sonar is set up to write in. The style guide below is that setup: its rules, the business's instructions, and replies they rated or edited.
 
