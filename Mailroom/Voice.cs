@@ -1,9 +1,10 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Anthropic;
-using Anthropic.Models.Beta.Messages;
 using Microsoft.Identity.Client.Extensions.Msal;
 
 namespace Mailroom;
@@ -14,12 +15,14 @@ namespace Mailroom;
 //
 // The connector is the one Claude connects to: Mailroom signs in to it the same way, in the browser with a personal connect
 // code from Sonar (My account > Your AI assistant), and keeps the sign-in encrypted for this Windows user (sonar.tokens).
-// Its address is kept in sonar.json in the data folder, out of the repo. Claude needs `ant auth login` or ANTHROPIC_API_KEY.
+// Its address is kept in sonar.json in the data folder, out of the repo. Claude Code writes the reply, with the person's own
+// Claude login, so it needs no API account.
 public sealed class Voice
 {
     static readonly string ConfigFile = Path.Combine(Paths.Data, "sonar.json");
     const string Model = "claude-opus-5-5";
     readonly Storage saved = Storage.Create(new StorageCreationPropertiesBuilder("sonar.tokens", Paths.Data).Build()); // DPAPI, this Windows user
+    readonly Storage claudeToken = Storage.Create(new StorageCreationPropertiesBuilder("claude.token", Paths.Data).Build());
     readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(30) };
     string? access;
     DateTime accessUntil;
@@ -162,23 +165,58 @@ public sealed class Voice
         Draft the reply.
         """);
 
-    // The reply, as plain text. Claude signs in with `ant auth login` or ANTHROPIC_API_KEY (the SDK finds either).
-    public static async Task<string> DraftAsync(string guide, string me, string from, string subject, string said, CancellationToken ct)
+    // A token from `claude setup-token`, for when Claude Code's own sign-in has run out: kept encrypted, and given only to the
+    // Claude Code that Mailroom starts (CLAUDE_CODE_OAUTH_TOKEN), so the person's own Claude Code sessions are left as they are.
+    public void SaveClaudeToken(string token) => claudeToken.WriteData(Encoding.UTF8.GetBytes(token.Trim()));
+
+    // The reply, as plain text, written by Claude Code on this PC with the person's Claude login (`claude -p`): no tools, no
+    // connectors, no saved session, none of their settings or hooks, run from the temp folder so no project's CLAUDE.md applies.
+    public async Task<string> DraftAsync(string guide, string me, string from, string subject, string said, CancellationToken ct)
     {
         var (system, user) = Prompt(guide, me, from, subject, said);
-        AnthropicClient client = new();
-        var reply = await client.Beta.Messages.Create(new MessageCreateParams
+        var file = Path.GetTempFileName(); // the guide can be long for a command line
+        try
         {
-            Model = Model,
-            MaxTokens = 16000,
-            System = system,
-            Messages = [new BetaUserMessageParam { Content = user }],
-            // A request its safety checks decline goes to the model they name, in the same call.
-            Betas = ["server-side-fallback-2026-07-01"],
-            Fallbacks = new Default(),
-        }, ct);
-        if (reply.StopReason == "refusal") throw new HttpRequestException("Claude declined to draft this one.");
-        var text = string.Concat(reply.Content.Select(b => b.TryPickText(out var t) ? t.Text : ""));
-        return text.Trim() is { Length: > 0 } s ? s : throw new HttpRequestException("Claude sent back no text.");
+            await File.WriteAllTextAsync(file, system, ct);
+            var psi = new ProcessStartInfo("claude")
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath(),
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+            };
+            foreach (var a in new[] { "-p", "--model", Model, "--system-prompt-file", file, "--tools", "", "--strict-mcp-config",
+                "--no-session-persistence", "--setting-sources", "project", "--output-format", "json" }) psi.ArgumentList.Add(a);
+            if (claudeToken.ReadData() is { Length: > 0 } t) psi.Environment["CLAUDE_CODE_OAUTH_TOKEN"] = Encoding.UTF8.GetString(t);
+            Process p;
+            try { p = Process.Start(psi)!; }
+            catch (Win32Exception) { throw new HttpRequestException("Claude Code is not installed on this PC, and Draft reply runs it with your Claude login."); }
+            using (p)
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                limit.CancelAfter(TimeSpan.FromMinutes(3));
+                using var stop = limit.Token.Register(() => { try { p.Kill(true); } catch (InvalidOperationException) { } });
+                await p.StandardInput.WriteAsync(user);
+                p.StandardInput.Close();
+                var err = p.StandardError.ReadToEndAsync(CancellationToken.None);
+                var output = await p.StandardOutput.ReadToEndAsync(CancellationToken.None);
+                await p.WaitForExitAsync(CancellationToken.None);
+                if (limit.IsCancellationRequested && !ct.IsCancellationRequested) throw new HttpRequestException("Claude took over 3 minutes, so Mailroom stopped it.");
+                ct.ThrowIfCancellationRequested();
+                JsonNode? r = null;
+                try { r = JsonNode.Parse(output); } catch (JsonException) { }
+                var text = r?["result"]?.GetValue<string>() ?? "";
+                if (r?["is_error"]?.GetValue<bool>() != false)
+                {
+                    if (text.Contains("authenticat", StringComparison.OrdinalIgnoreCase) || text.Contains("login", StringComparison.OrdinalIgnoreCase))
+                        throw new ClaudeSignInException(text);
+                    throw new HttpRequestException("Claude: " + (text != "" ? text : (await err).Trim()));
+                }
+                return text.Trim() is { Length: > 0 } s ? s : throw new HttpRequestException("Claude sent back no text.");
+            }
+        }
+        finally { File.Delete(file); }
     }
 }
+
+// Claude Code is not signed in, or its sign-in has run out: a token from `claude setup-token` fixes it.
+public sealed class ClaudeSignInException(string message) : Exception(message);
