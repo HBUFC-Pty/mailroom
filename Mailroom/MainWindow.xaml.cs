@@ -472,7 +472,14 @@ public sealed partial class MainWindow : Window
                     await voice.SignInAsync(cts.Token);
                 }
                 StatusText.Text = "Writing a reply in your voice";
-                text = await Voice.DraftAsync(await voice.GuideAsync(cts.Token), me, m.Sender, m.Subject, said, cts.Token);
+                var guide = await voice.GuideAsync(cts.Token);
+                try { text = await voice.DraftAsync(guide, me, m.Sender, m.Subject, said, cts.Token); }
+                catch (ClaudeSignInException)
+                {
+                    if (!await AskClaudeToken(voice)) { StatusText.Text = "Draft reply needs Claude Code signed in"; return; }
+                    StatusText.Text = "Writing a reply in your voice";
+                    text = await voice.DraftAsync(guide, me, m.Sender, m.Subject, said, cts.Token);
+                }
             }
             if (await Write(Compose.Kind.Reply, m, fill: d => d with { Html = Connector.Html(text) + d.Html }) is null) StatusText.Text = "Drafted: check it, then Send";
         }
@@ -480,6 +487,28 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) { StatusText.Text = "Sonar sign-in timed out: press Draft reply to try again"; }
         catch (Exception ex) { StatusText.Text = "Could not draft a reply: " + ex.Message; GmailSync.Log("draft reply: " + ex); } // offline, Sonar, or Claude not set up
         finally { DraftButton.IsEnabled = true; }
+    }
+
+    // Claude Code's sign-in has run out: a long-lived token from `claude setup-token`, kept encrypted for Draft reply alone.
+    async Task<bool> AskClaudeToken(Voice v)
+    {
+        var box = new PasswordBox { Header = "Token" };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "Sign Claude in for Draft reply", PrimaryButtonText = "Save", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+            Content = new StackPanel
+            {
+                Spacing = 12, Width = 380,
+                Children =
+                {
+                    new TextBlock { TextWrapping = TextWrapping.Wrap, Text = "Draft reply uses your Claude login, through Claude Code, and its sign-in has run out. In a terminal, run: claude setup-token. Sign in in the browser it opens, then paste the token it prints here. Mailroom keeps it encrypted, for Draft reply only." },
+                    box,
+                },
+            },
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || box.Password.Trim() == "") return false;
+        v.SaveClaudeToken(box.Password);
+        return true;
     }
 
     // The Sonar connector's address, asked once: the one added to Claude as a connector, ending in /mcp.
