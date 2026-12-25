@@ -279,15 +279,15 @@ Ok(Compose.Pick("ana@club.example; be", ranked[1]) == "ana@club.example; Ben Jon
 // window (here a stand-in that writes down what it was asked).
 var changes = new List<string>();
 Draft? drafted = null;
-var sending = false;
+bool sending = false, saving = false;
 var downloads = Path.Combine(Path.GetTempPath(), $"mailroom-downloads-{Guid.NewGuid():N}");
 var con = new Connector(demo, downloads, new(
     m => Task.FromResult((demo.Body(m.Id) ?? "", demo.Files(m.Id) ?? [])),
     (m, a) => Task.FromResult(a.Data!),
     (m, read, flag, to) => { changes.Add($"{m.Id} {read} {flag} {to}"); return Task.FromResult<string?>(null); },
-    (kind, m, from, fill, send) =>
+    (kind, m, from, fill, send, save) =>
     {
-        sending = send;
+        (sending, saving) = (send, save);
         drafted = fill(Compose.Start(kind, from?.Id ?? 1, "demo@example.com", m == null ? null
             : new Original($"{m.Sender} <sender@example.com>", "", "demo@example.com", "", m.Subject, m.Received, demo.Body(m.Id) ?? "", "<x@demo.example.com>")));
         return Task.FromResult<string?>(null);
@@ -329,7 +329,11 @@ await Tool("draft_mail", new { to = "ana@club.example", subject = "Plan", text =
 Ok(drafted is { To: "ana@club.example", Subject: "Plan", Html: "<div>Here it is.</div>", InReplyTo: null } && drafted.Files!.Single() is { Name: var n, Data: [104, 105] } && n == Path.GetFileName(attach), "connector: new mail with a file from this PC");
 Ok((await Tool("draft_mail", new { text = "x", attach = new[] { "notes.txt" } })).StartsWith("ERROR attach takes full paths")
     && (await Tool("draft_mail", new { text = "x", from = "nobody@example.com" })).StartsWith("ERROR Mailroom has no account"), "connector: a file by full path only, from an account it has");
-var answered = await Tool("send_mail", new { mode = "reply", id = "demo1", text = "Thanks" });
+Ok(await Tool("draft_mail", new { to = "ana@club.example", subject = "Plan", save = true, text = "Here: https://club.example/plan?a=1&b=2. \"https://club.example\"" })
+        == "Saved in Drafts to ana@club.example: \"Plan\". Nothing is sent." && saving && !sending
+    && drafted!.Html.StartsWith("<html>") && drafted.Html.Contains("<div>Here: <a href=\"https://club.example/plan?a=1&amp;b=2\">https://club.example/plan?a=1&amp;b=2</a>. &quot;<a href=\"https://club.example\">https://club.example</a>&quot;</div>")
+    && drafted.Text == "Here: https://club.example/plan?a=1&b=2. \"https://club.example\"", "connector: with save, a message goes to Drafts as a whole page, its web addresses as links and unchanged");
+var answered = await Tool("send_mail", new { mode = "reply", id = "demo1", text = "Thanks", save = true });
 Ok(answered == "Sent as a reply to \"Agenda for Monday\". A copy is in Sent." && sending && drafted is { Subject: "RE: Agenda for Monday", InReplyTo: "<x@demo.example.com>" }
     && drafted.Html.StartsWith("<html>") && drafted.Html.Contains("<div>Thanks</div>") && drafted.Text.StartsWith("Thanks") && drafted.Text.Contains("Three items for Monday"), "connector: send_mail sends a reply as a whole page, with a plain-text copy");
 Ok(await Tool("send_mail", new { to = "ana@club.example", subject = "Plan", text = "Here it is." }) == "Sent to ana@club.example: \"Plan\". A copy is in Sent."

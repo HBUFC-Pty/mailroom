@@ -160,7 +160,7 @@ public sealed partial class MainWindow : Window
         // Claude's way in (README: Claude). Each call runs on this window's thread, as a click would.
         var downloads = demo ? Path.Combine(Path.GetTempPath(), "mailroom-demo-downloads") : Path.Combine(Windows.Storage.UserDataPaths.GetDefault().Downloads, "Mailroom");
         _ = new Connector(store, downloads, new(m => OnUi(() => MailContent(m)), (m, a) => OnUi(() => FileData(m, a)),
-            (m, read, flag, to) => OnUi(() => Change(m, read, flag, to)), (kind, m, from, fill, send) => OnUi(() => Write(kind, m, from, fill, send)))).ServeAsync(demo, cts.Token);
+            (m, read, flag, to) => OnUi(() => Change(m, read, flag, to)), (kind, m, from, fill, send, save) => OnUi(() => Write(kind, m, from, fill, send, save)))).ServeAsync(demo, cts.Token);
         // Files opened last time: their apps have them by now. One still open stays until the next start.
         foreach (var d in Directory.Exists(Path.Combine(Paths.Data, "Opened")) ? Directory.GetDirectories(Path.Combine(Paths.Data, "Opened")) : [])
             try { Directory.Delete(d, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -557,8 +557,8 @@ public sealed partial class MainWindow : Window
 
     // A compose window: empty for New mail (from the open folder's account), answering or forwarding the open message from its
     // account, or the open draft as it was saved. Claude names the message, can pick the account, and fills in the draft, or with
-    // send has it sent at once. Returns why not, or null once the window is open or the message is sent.
-    async Task<string?> Write(Compose.Kind kind, Msg? m = null, Account? from = null, Func<Draft, Draft>? fill = null, bool send = false)
+    // send has it sent at once, with save put in Drafts. Returns why not, or null once the window is open or the message is sent or saved.
+    async Task<string?> Write(Compose.Kind kind, Msg? m = null, Account? from = null, Func<Draft, Draft>? fill = null, bool send = false, bool save = false)
     {
         var senders = store.Accounts().Where(a => demo || GmailSync.Owns(a) || ImapSync.Owns(a)).ToList();
         if (kind != Compose.Kind.New) m ??= Picked;
@@ -586,17 +586,22 @@ public sealed partial class MainWindow : Window
         }
         var d = Compose.Start(kind, account?.Id ?? 0, account?.Email ?? "", o);
         d = fill?.Invoke(d) ?? d;
-        // A file's contents come from the message it is on, after the window has opened (or here, before sending at once).
+        // A file's contents come from the message it is on, after the window has opened (or here, before sending or saving at once).
         Func<Attachment, Task<byte[]>> fetch = a => FileData(m!, a);
-        if (!send)
+        if (!send && !save)
         {
             new ComposeWindow(senders, d, draft ? x => SendDraft(x, m!) : Send, x => SaveDraft(x, draft ? m : null), fetch, store.People()) { FromDrafts = draft }.Activate();
             return null;
         }
         if (!senders.Any(s => s.Id == d.AccountId)) return $"Mailroom cannot send from {account?.Email ?? "an account"} yet.";
-        if (Compose.Check(d) is { } why) return why;
-        try { await Send(d with { Files = [.. await Task.WhenAll((d.Files ?? []).Select(async f => f with { Data = await fetch(f) }))] }); return null; }
-        catch (Exception ex) { return ex is SignInNeededException ? ex.Message : "Not sent: " + ex.Message; } // whatever went wrong, as the compose window says it
+        if (send && Compose.Check(d) is { } why) return why;
+        try
+        {
+            d = d with { Files = [.. await Task.WhenAll((d.Files ?? []).Select(async f => f with { Data = await fetch(f) }))] };
+            await (save ? SaveDraft(d, null) : Send(d));
+            return null;
+        }
+        catch (Exception ex) { return ex is SignInNeededException ? ex.Message : (save ? "Not saved: " : "Not sent: ") + ex.Message; } // whatever went wrong, as the compose window says it
     }
 
     // Sends one message, or throws with the reason; the compose window keeps the message until this returns.
