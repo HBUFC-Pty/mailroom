@@ -61,6 +61,9 @@ try {
     $sent = Ask $c 'tools/call' @{ name = 'send_mail'; arguments = @{ to = 'ana@club.example'; subject = $subject; text = 'From test/connector-test.ps1.' } }
     $box = Ask $c 'tools/call' @{ name = 'list_mail'; arguments = @{ folder = 'sentitems'; limit = 5 } }
     Check 'open: send_mail sends (the demo files it in Sent Items, named by who it went to)' ($sent.result.content[0].text -like 'Sent to*' -and $box.result.content[0].text -like "*To: ana@club.example | $subject*") "$(Seen $sent) $(Seen $box)"
+    $kept = Ask $c 'tools/call' @{ name = 'draft_mail'; arguments = @{ to = 'ana@club.example'; subject = "$subject draft"; text = 'See https://club.example/plan.'; save = $true } }
+    $box = Ask $c 'tools/call' @{ name = 'list_mail'; arguments = @{ folder = 'drafts'; limit = 5 } }
+    Check 'open: draft_mail with save puts it in Drafts, its link unchanged' ($kept.result.content[0].text -like 'Saved in Drafts*' -and $box.result.content[0].text -like "*| $subject draft |*https://club.example/plan.*") "$(Seen $kept) $(Seen $box)"
     $c.StandardInput.Close()
     Check 'ends when Claude does' ($c.WaitForExit(5000))
 
