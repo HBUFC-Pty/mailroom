@@ -74,7 +74,7 @@ public sealed class Store
         AddColumn("folders", "hidden", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("messages", "sender_email", "TEXT");
         AddColumn("messages", "files", "TEXT");
-        // ponytail: added columns stand in for schema versions; a version table when a change is more than a new column
+        // ponytail: added columns stand in for schema versions; user_version, below, counts the changes that add none
         AddColumn("accounts", "cursor", "TEXT");
         AddColumn("accounts", "collapsed", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("messages", "unsub", "TEXT");
@@ -97,6 +97,15 @@ public sealed class Store
                 DELETE FROM messages WHERE folder_id IN (SELECT id FROM folders WHERE name = 'Sent Items');
                 UPDATE folders SET delta = NULL WHERE name = 'Sent Items';
                 UPDATE accounts SET cursor = 'fill:' || cursor WHERE cursor GLOB '[0-9]*';
+                """);
+        if (Query("PRAGMA user_version", r => r.GetInt64(0)).Single() == 0)
+            // Gmail mail stored before GmailSync.Shown: a message in the bin or Spam is under its other labels too, such as a binned
+            // draft in Drafts. Those copies go, from this PC only. They share its account and key: "g<account>:<label>/<key>".
+            Exec("""
+                DELETE FROM messages WHERE id NOT GLOB 'g[0-9]*:TRASH/*' AND id NOT GLOB 'g[0-9]*:SPAM/*'
+                    AND substr(id, 1, instr(id, ':')) || substr(id, instr(id, '/')) IN (SELECT substr(id, 1, instr(id, ':')) || substr(id, instr(id, '/'))
+                        FROM messages WHERE id GLOB 'g[0-9]*:TRASH/*' OR id GLOB 'g[0-9]*:SPAM/*');
+                PRAGMA user_version = 1;
                 """);
     }
 

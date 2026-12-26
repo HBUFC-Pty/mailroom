@@ -192,6 +192,10 @@ public sealed class GmailSync
         return spam.Where(id => !here.TryGetValue(id, out var read) || read == unread.Contains(id)).Concat(here.Keys.Where(id => !spam.Contains(id)));
     }
 
+    // The labels a message shows under: in the bin or Spam only there, as in Gmail itself, though it keeps its others (a binned
+    // draft is still DRAFT); anywhere else, every one.
+    public static List<string> Shown(List<string> labels) => labels.FindAll(l => l is "TRASH" or "SPAM") is { Count: > 0 } bin ? bin : labels;
+
     // Reads each message's labels and headers, 4 at a time to stay near Gmail's per-user quota (CallAsync backs off past it), and replaces its rows.
     async Task FetchAndSave(Account a, string token, List<string> ids, Func<string, string> folder, CancellationToken ct)
     {
@@ -207,7 +211,7 @@ public sealed class GmailSync
                 string? H(string n) => Header(m, n);
                 var from = H("From") ?? "";
                 var sender = MailAddress.TryCreate(from, out var ad) ? (ad.DisplayName is { Length: > 0 } n ? n : ad.Address) : from;
-                got[i] = (ids[i], labels.Select(folder).ToList(), new Msg(ids[i], sender, H("Subject") ?? "(no subject)",
+                got[i] = (ids[i], Shown(labels).Select(folder).ToList(), new Msg(ids[i], sender, H("Subject") ?? "(no subject)",
                     WebUtility.HtmlDecode(m.TryGetProperty("snippet", out var s) ? s.GetString() ?? "" : ""),
                     DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(m.GetProperty("internalDate").GetString()!)), !labels.Contains("UNREAD"),
                     IsFlagged: labels.Contains("STARRED"), SenderEmail: ad?.Address ?? "", To: Names(H("To")), ToCc: ToCc(H("To"), H("Cc"))));
@@ -426,7 +430,7 @@ public sealed class GmailSync
                 ? await CallAsync(token, $"messages/{key}/trash", default, HttpMethod.Post)
                 : await CallAsync(token, $"messages/{key}/modify", default, HttpMethod.Post, new { addLabelIds = add, removeLabelIds = remove });
             var labels = d.RootElement.GetProperty("labelIds").EnumerateArray().Select(x => x.GetString()!).ToList();
-            store.SaveCopies(a.Id, [(key, labels.Select(l => $"g{a.Id}:{l}"), m with { IsRead = !labels.Contains("UNREAD"), IsFlagged = labels.Contains("STARRED") })]);
+            store.SaveCopies(a.Id, [(key, Shown(labels).Select(l => $"g{a.Id}:{l}"), m with { IsRead = !labels.Contains("UNREAD"), IsFlagged = labels.Contains("STARRED") })]);
         }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Forbidden && e.Message.Contains("insufficient", StringComparison.OrdinalIgnoreCase))
         {
