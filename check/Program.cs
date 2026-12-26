@@ -219,6 +219,32 @@ Ok(GmailSync.Names("\"Ana Smith\" <ana@club.example>, ben@club.example") == "Ana
 var spamHere = new Dictionary<string, (bool, bool)> { ["g1:SPAM/s1"] = (false, false), ["g1:SPAM/s2"] = (false, false), ["g1:SPAM/s3"] = (true, false), ["g1:SPAM/s4"] = (true, false), ["g1:SPAM/s6"] = (true, false) };
 Ok(GmailSync.SpamToFetch(spamHere, ["s1", "s2", "s3", "s5", "s6"], ["s1", "s3", "s5"]).Order().SequenceEqual(["s2", "s3", "s4", "s5"]), "gmail spam: new, gone and read elsewhere are fetched again");
 
+// Gmail leaves a binned draft its DRAFT label, and other mail its own: in the bin or Spam a message shows only there.
+Ok(GmailSync.Shown(["DRAFT", "TRASH"]).SequenceEqual(["TRASH"]) && GmailSync.Shown(["UNREAD", "SPAM", "Label_1"]).SequenceEqual(["SPAM"])
+    && GmailSync.Shown(["INBOX", "STARRED", "Label_1"]).SequenceEqual(["INBOX", "STARRED", "Label_1"]), "gmail: a binned draft shows in Deleted Items only, mail in Spam in Spam only");
+// Stored before that (7 a binned draft, 8 a draft, 9 labelled spam): the copies elsewhere go when the store opens. Another Gmail
+// account's 7 stays, and so do both of a mail server's, which numbers each folder's mail from 1.
+var binnedPath = Path.Combine(Path.GetTempPath(), $"mailroom-binned-{Guid.NewGuid():N}.db");
+var bins = new Store(binnedPath);
+foreach (var (id, a) in new[] { (1, "g1"), (2, "g2"), (3, "i3") })
+{
+    bins.AddAccount($"{a}@example.com", a);
+    bins.SaveFolders(id, [(a + ":DRAFT", "Drafts"), (a + ":Label_1", "Club"), (a + ":TRASH", "Deleted Items"), (a + ":SPAM", "Spam")]);
+}
+bins.SaveCopies(1, [("7", ["g1:DRAFT", "g1:TRASH"], G("Binned", true)), ("8", ["g1:DRAFT"], G("Draft", true)), ("9", ["g1:Label_1", "g1:SPAM"], G("Spam", false))]);
+bins.SaveCopies(2, [("7", ["g2:DRAFT"], G("Draft", true))]);
+foreach (var f in new[] { "DRAFT", "TRASH" }) bins.ApplyOne("i3:" + f, $$"""{"id":"i3/{{f}}/7"}""");
+using (var bc = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={binnedPath}"))
+{
+    bc.Open();
+    using var cmd = bc.CreateCommand();
+    cmd.CommandText = "PRAGMA user_version = 0"; // as a store from before that change
+    cmd.ExecuteNonQuery();
+}
+var tidy = new Store(binnedPath);
+Ok(string.Join(" ", tidy.Accounts().SelectMany(a => tidy.Folders(a.Id)).SelectMany(f => tidy.Messages(f.Id)).Select(m => m.Id).Order(StringComparer.Ordinal))
+    == "g1:DRAFT/8 g1:SPAM/9 g1:TRASH/7 g2:DRAFT/7 i3/DRAFT/7 i3/TRASH/7", "older store: a draft already in the bin leaves Drafts, nothing else goes");
+
 // Mail stored before recipients (names), then To and Cc addresses, were kept: Sent loads again (a Gmail account fills it, then
 // carries on), the rest stays.
 foreach (var column in new[] { "recipients", "to_cc" })
@@ -441,6 +467,7 @@ else Console.WriteLine("skip imap: set MAILROOM_IMAP_TEST to run the IMAP checks
 Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 File.Delete(path);
 File.Delete(old);
+File.Delete(binnedPath);
 Console.WriteLine("all checks passed");
 
 // A web server stand-in: each request gets the answer given, and nothing leaves this PC.
